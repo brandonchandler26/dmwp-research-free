@@ -376,8 +376,10 @@ async function intraday(t) {
 }
 /* FMP 5-minute bars (dates come back as Eastern wall-clock time) → {ts, o, h, l, c, v}, oldest first */
 async function intradayFMP(t) {
-  const to = new Date().toISOString().slice(0, 10), from = new Date(Date.now() - 12 * 864e5).toISOString().slice(0, 10);
-  const r = await FMPX.get('historical-chart/5min', { symbol: t, from, to }, 120e3);
+  if (/=F$|\.NYB$/.test(t)) await FMPX.loadFut();
+  const sym = FMPX.sym(t); if (!sym) return null;
+  const to = new Date(Date.now() + 864e5).toISOString().slice(0, 10), from = new Date(Date.now() - 12 * 864e5).toISOString().slice(0, 10);
+  const r = await FMPX.get('historical-chart/5min', { symbol: sym, from, to }, 55e3);
   if (!Array.isArray(r) || !r.length) return null;
   const rows = r.filter(b => b && b.date && isNum(b.close)).map(b => { const [dd, hm] = String(b.date).split(' '), [H, M] = (hm || '0:0').split(':').map(Number); return { ts: Math.round(etInstant(H * 60 + M, dd) / 1000), b }; }).sort((a, z) => a.ts - z.ts);
   return { ts: rows.map(x => x.ts), o: rows.map(x => x.b.open), h: rows.map(x => x.b.high), l: rows.map(x => x.b.low), c: rows.map(x => x.b.close), v: rows.map(x => x.b.volume || 0), src: 'FMP live' };

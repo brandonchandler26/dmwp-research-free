@@ -124,6 +124,8 @@ async function vChart(t) {
   CH = new Chart($('#chart'));
   if ($('#co')) coSummary(t, $('#co'));
   const redraw = async () => { S.cmp = S.cmpList.join(','); LS.set('dmwp:chart', S); await drawMain(t, S); };
+  // intraday ranges keep moving during a live session (needs the FMP key on this device)
+  { const route = location.hash; clearInterval(window._chT); window._chT = setInterval(() => { if (location.hash !== route) return clearInterval(window._chT); if (document.hidden || !/^\d+D$/.test(S.range) || (CH && CH.M) || !FMPX.on()) return; if (/=F$/.test(t) || marketOpen()) drawMain(t, S); }, 60000); }
   $$('#rng button').forEach(b => b.onclick = () => { S.range = b.textContent; $$('#rng button').forEach(x => x.classList.toggle('on', x === b)); redraw(); });
   $$('#typ button').forEach(b => b.onclick = () => { S.type = b.dataset.v; $$('#typ button').forEach(x => x.classList.toggle('on', x === b)); redraw(); });
   $$('#scl button').forEach(b => b.onclick = () => { S.scale = b.dataset.v; $$('#scl button').forEach(x => x.classList.toggle('on', x === b)); redraw(); });
@@ -204,6 +206,15 @@ async function drawMain(t, S) {
   if (typeof rk === 'string' && rk[0] === 'i') {
     days = +rk.slice(1);
     let s = await intraday(t);
+    // live session: GitHub's 15-minute robot schedule is unreliable, so pull today's 5-minute bars straight from FMP
+    // (cached ~1 min) whenever the stored file is more than 15 minutes old, and splice them onto the stored history
+    if (FMPX.on() && (!s || !s.ts.length || Date.now() / 1000 - s.ts[s.ts.length - 1] > 900)) {
+      const f = await intradayFMP(t).catch(() => null);
+      if (f && f.ts.length && (!s || !s.ts.length || f.ts[f.ts.length - 1] > s.ts[s.ts.length - 1])) {
+        if (s && s.ts.length) { const k = s.ts.findIndex(x => x >= f.ts[0]), cut = k < 0 ? s.ts.length : k; s = { ts: [...s.ts.slice(0, cut), ...f.ts], o: [...s.o.slice(0, cut), ...f.o], h: [...s.h.slice(0, cut), ...f.h], l: [...s.l.slice(0, cut), ...f.l], c: [...s.c.slice(0, cut), ...f.c], v: [...s.v.slice(0, cut), ...f.v], live: true }; }
+        else s = { ...f, live: true };
+      }
+    }
     // the robot keeps a few sessions; for 5D/10D top up from FMP's live 5-minute bars when they cover more
     if (days > 1 && FMPX.on()) { const sess = z => z && z.ts ? new Set(z.ts.map(x => etParts(x).date)).size : 0; if (sess(s) < days) { const f = await intradayFMP(t).catch(() => null); if (sess(f) > sess(s)) s = f; } }
     if (s && s.ts.length) {
@@ -234,7 +245,7 @@ async function drawMain(t, S) {
         if (inWin && z.rel > z.close) qts = tp1 === 'REG' ? Math.round(etInstant(z.close, z.key) / 1000) : qts; }
       if (q && qts > x[x.length - 1] + 60 && isNum(q.p) && inWin) { x.push(qts); o.push(c[c.length - 1]); h.push(Math.max(q.p, c[c.length - 1])); l.push(Math.min(q.p, c[c.length - 1])); c.push(q.p); v.push(0); }
       if (uniq.length < days) note = `Only ${uniq.length} sessions of intraday bars stored so far. `;
-      note += `5-minute bars${D.mode === 'demo' ? ' (demo)' : ', refreshed every 15 min'}.`;
+      note += `5-minute bars${D.mode === 'demo' ? ' (demo)' : s.live ? ' live from FMP, chart refreshes every minute' : ', refreshed every 15 min'}.`;
     } else if (days === 1) {   // never substitute a longer range for 1D
       const box = $('#chart'); box.classList.remove('chartbox');
       box.innerHTML = `<div class="notice warn">Intraday (5-minute) bars for ${esc(t)} aren't available right now. <button class="btn sm" id="chRetry">Try again</button></div>`;
