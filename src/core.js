@@ -344,6 +344,25 @@ async function intraday(t) {
 function metaOf(t) { return D.meta[t] || {}; }
 function nameOf(t) { if (t && t.startsWith('@')) { const m = modelByRef(t); return m ? 'Model: ' + m.name : 'Unknown model'; } const m = metaOf(t); return m.name || m.short || (t === 'CASH' ? 'Cash' : ''); }
 function typeOf(t) { if (t.startsWith('@')) return 'MODEL'; const m = metaOf(t); if (t.startsWith('^')) return 'INDEX'; return m.type || (/^[A-Z]{4}X$/.test(t) ? 'MUTUALFUND' : 'ETF'); }
+/* fill in name/type for tickers the robot's meta file doesn't cover yet (loaded on demand earlier, or brand new):
+   1) the robot's on-demand file, 2) the screener snapshot (≈13k U.S. stocks, ETFs, funds), 3) a live profile lookup. Returns how many were filled. */
+const META_TRIED = new Set();
+async function metaFill(list) {
+  const todo = [...new Set(list)].filter(t => t && !t.startsWith('@') && t !== 'CASH' && !t.startsWith('^') && !(D.meta[t] && D.meta[t].name) && !META_TRIED.has(t));
+  if (!todo.length || D.mode !== 'live') return 0;
+  todo.forEach(t => META_TRIED.add(t));
+  let n = 0;
+  await Promise.all(todo.map(async t => { try { const st = await getJSON(`data/ondemand/${safeT(t)}.json`); if (st && st.ok && st.meta && st.meta.name) { D.meta[t] = Object.assign({}, D.meta[t] || {}, st.meta); n++; } } catch (e) { } }));
+  let rest = todo.filter(t => !(D.meta[t] && D.meta[t].name));
+  if (rest.length) {
+    if (!D.scr) { D.scr = new Map(); try { const S = await getJSON('data/market/screener.json'); const c = S.cols; (S.rows || []).forEach(r => D.scr.set(r[0], r)); D.scrCols = c; } catch (e) { } }
+    const TY = { S: 'EQUITY', E: 'ETF', F: 'MUTUALFUND' }, ci = k => (D.scrCols || []).indexOf(k);
+    rest.forEach(t => { const r = D.scr.get(t); if (!r) return; D.meta[t] = Object.assign({ name: r[ci('nm')], type: TY[r[ci('type')]], sector: r[ci('sector')] || undefined, industry: r[ci('industry')] || undefined, exch: r[ci('ex')] }, D.meta[t] || {}); n++; });
+    rest = todo.filter(t => !(D.meta[t] && D.meta[t].name));
+    if (rest.length) await Promise.all(rest.slice(0, 20).map(t => OD.profile(t).then(() => { if (D.meta[t] && D.meta[t].name) n++; }).catch(() => { })));
+  }
+  return n;
+}
 
 /* Quotes: Finnhub (real-time, free key) -> delayed board from intraday job -> last close */
 const Q = {

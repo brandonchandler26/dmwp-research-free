@@ -409,6 +409,7 @@ async function vWatch() {
     WL_LAST = { cols, data, label, bench };
   }
   await draw();
+  { const route0 = location.hash; metaFill(wl.tickers).then(n => { if (n && location.hash === route0) draw(); }); }   // names for tickers loaded on demand
   $('#wlCsv').onclick = () => { const L = WL_LAST; if (!L) return; const lines = [['Ticker', 'Name', ...L.cols.map(L.label)].join(',')].concat(L.data.map(r => [r.t, '"' + (nameOf(r.t) || '').replace(/"/g, '""') + '"', ...L.cols.map((c, i) => { const v = r.vals ? r.vals[i] : ''; return c.k === 'spark' ? '' : isNum(v) ? (['pct', 'pctn'].includes(c.k) ? (v * 100).toFixed(4) : v) : '"' + String(v ?? '').replace(/"/g, '""') + '"'; })].join(','))); const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([lines.join('\n')], { type: 'text/csv' })); a.download = `${wl.name} - ${view.name}.csv`; a.click(); };
   $('#wlNote').innerHTML = `${tr ? 'Returns are total return (dividends reinvested)' : 'Returns are price only'}; 1Y and longer use the same calendar date, and 2Y+ are annualized. ${WS.settings.finnhub ? 'Prices refresh every 20 seconds and are folded into today\'s WTD/MTD/QTD/YTD.' : 'Prices are 15-min delayed — add a free Finnhub key in Settings for real-time.'} Mutual funds show end-of-day NAV. Hover or long-press a column header to see what it means. Relative and beta columns use ${esc(bench)}.`;
   QW.watch(wl.tickers);
