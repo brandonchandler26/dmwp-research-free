@@ -323,7 +323,7 @@ async function vWatch() {
       <label class="small"><input type="checkbox" id="wlHeat" ${view.heat ? 'checked' : ''}> Heat map</label>
       <span class="spacer"></span><button class="btn sm" id="wlCsv">⤓ CSV</button>
     </div>
-    ${wl && wl.virtual ? `<p class="small" style="margin:8px 0">Holdings of the model <a href="#/models/${esc(wl.model.id)}"><b>${esc(wl.model.name)}</b></a>${wl.model.comp && wl.model.comp.length ? ' (looked through to the underlying funds)' : ''}, updated automatically when the model changes. Edit holdings in the model; the Model weight column shows each target weight.</p>` : `<div class="row" style="margin:8px 0"><input class="in" id="wlAdd" placeholder="Add tickers: AAPL, VTI, FXAIX" style="flex:1;min-width:180px;text-transform:uppercase"><button class="btn pri" id="wlAddBtn">Add</button></div>`}
+    ${wl && wl.virtual ? `<p class="small" style="margin:8px 0">Holdings of the model <a href="#/models/${esc(wl.model.id)}"><b>${esc(wl.model.name)}</b></a>${wl.model.comp && wl.model.comp.length ? ' (looked through to the underlying funds)' : ''}, updated automatically when the model changes. Edit holdings in the model; the Model weight column shows each target weight.</p>` : `<div class="row" style="margin:8px 0"><input class="in" id="wlAdd" placeholder="Add tickers: AAPL, VTI, FXAIX" style="flex:1;min-width:180px;text-transform:uppercase"><button class="btn pri" id="wlAddBtn">Add</button><label class="small" style="white-space:nowrap"><input type="checkbox" id="wlMassOn"> Mass upload tickers</label></div><div id="wlMass"></div>`}
     <div class="tbl-wrap wl-wrap"><table class="t wl" id="wlT"><tr><td class="muted">Calculating…</td></tr></table></div>
     <div class="tiny muted" style="margin-top:8px" id="wlNote"></div></div>` : '<p>No watchlists yet.</p>'}`;
   $$('.chip[data-id]').forEach(c => c.onclick = () => { LS.set('dmwp:wl', c.dataset.id); vWatch(); });
@@ -332,12 +332,15 @@ async function vWatch() {
   if (wl.virtual) $('#wlCopy').onclick = async () => { const n = await ask('Name for the copy', wl.name); if (!n) return; const w = { id: uid(), name: n, tickers: [...wl.tickers], view: wl.view, notes: JSON.parse(JSON.stringify(wl.notes || {})) }; WS.watchlists.push(w); saveWS(); LS.set('dmwp:wl', w.id); vWatch(); };
   if (!wl.virtual) $('#wlRen').onclick = async () => { const n = await ask('Rename watchlist', wl.name); if (n) { wl.name = n; saveWS(); vWatch(); } };
   if (!wl.virtual) $('#wlDel').onclick = async () => { if (await sure(`Delete "${wl.name}"?`)) { WS.watchlists = WS.watchlists.filter(w => w !== wl); saveWS(); vWatch(); } };
-  const add = async () => {
-    const ts = $('#wlAdd').value.toUpperCase().split(/[\s,;]+/).filter(Boolean); wl.notes = wl.notes || {};
-    for (const t of ts) if (!wl.tickers.includes(t)) { wl.tickers.push(t); const q = await Q.get(t).catch(() => null); if (q && isNum(q.p)) wl.notes[t] = { ...(wl.notes[t] || {}), addP: q.p, addD: wd.etToday() }; }
+  const addList = async ts => {
+    wl.notes = wl.notes || {}; const fresh = ts.filter(t => !wl.tickers.includes(t)); wl.tickers.push(...fresh);
+    // remember the price on the day each ticker was added (a few lookups at a time)
+    for (let i = 0; i < fresh.length; i += 6) await Promise.all(fresh.slice(i, i + 6).map(async t => { const q = await Q.get(t).catch(() => null); if (q && isNum(q.p)) wl.notes[t] = { ...(wl.notes[t] || {}), addP: q.p, addD: wd.etToday() }; }));
     saveWS(); vWatch();
   };
+  const add = () => addList([...new Set($('#wlAdd').value.toUpperCase().split(/[\s,;]+/).filter(Boolean))]);
   if (!wl.virtual) $('#wlAddBtn').onclick = add; if (!wl.virtual) $('#wlAdd').onkeydown = e => { if (e.key === 'Enter') add(); };
+  if (!wl.virtual) $('#wlMassOn').onchange = e => wlMassBox($('#wlMass'), e.target.checked, wl, addList);
   $('#wlView').onchange = async e => {
     if (e.target.value !== '__new') { wl.view = e.target.value; persist(); vWatch(); return; }
     e.target.value = view.id;   // until a name is given
@@ -415,6 +418,46 @@ async function vWatch() {
 let WL_LAST = null;
 
 /* ---- column picker: search, tick to add/remove, reorder, rename, benchmark, save views ---- */
+/* ---- mass upload: paste anything (commas, spaces, tabs, one per line, a spreadsheet column) ---- */
+const WL_SKIP = new Set(['TICKER', 'TICKERS', 'SYMBOL', 'SYMBOLS', 'SYM', 'NAME', 'WEIGHT', 'SHARES', 'PRICE', 'VALUE', 'AND', 'THE', 'INC', 'CORP', 'CO', 'LTD', 'ETF', 'FUND', 'CLASS', 'N/A', 'NA', 'TOTAL']);
+let WL_KNOWN = null;
+async function wlKnownSet() {
+  if (WL_KNOWN) return WL_KNOWN;
+  const k = new Set([...D.universe, ...Object.keys(D.meta || {})]);
+  const S = await dataFile('data/market/screener.json'); if (S && S.rows) S.rows.forEach(r => k.add(r[0]));
+  return WL_KNOWN = k;
+}
+function wlParse(text, known) {
+  const seen = new Set(), ok = [], unknown = [];
+  text.toUpperCase().split(/[\s,;|]+/).forEach(raw => {
+    let t = raw.replace(/^\$/, '').replace(/^["'(\[]+|["')\].:]+$/g, '');
+    if (!t || WL_SKIP.has(t) || /^[\d.,%$-]+$/.test(t) || !/^[A-Z0-9^][A-Z0-9.\-=^/]{0,11}$/.test(t)) return;
+    if (t.includes('.') && !known.has(t) && known.has(t.replace(/\./g, '-'))) t = t.replace(/\./g, '-');   // BRK.B → BRK-B
+    if (seen.has(t)) return; seen.add(t);
+    (known.has(t) || t === 'CASH' || /^\^|=F$/.test(t) ? ok : unknown).push(t);
+  });
+  return { ok, unknown };
+}
+function wlMassBox(el, on, wl, addList) {
+  if (!on) { el.innerHTML = ''; return; }
+  el.innerHTML = `<div class="card" style="margin:6px 0;padding:10px"><textarea class="in" id="wlMassT" rows="6" style="width:100%;text-transform:uppercase;font-family:var(--mono)" placeholder="Paste tickers any way you like:&#10;AAPL, MSFT, NVDA&#10;VTI VXUS BND&#10;or one per line, or a column copied from Excel"></textarea>
+    <div id="wlMassP" class="small muted" style="margin-top:6px">Paste, then check the list below before adding.</div></div>`;
+  const ta = el.querySelector('#wlMassT'), pv = el.querySelector('#wlMassP');
+  const preview = async () => {
+    const known = await wlKnownSet(), { ok, unknown } = wlParse(ta.value, known);
+    const dup = ok.concat(unknown).filter(t => wl.tickers.includes(t)), okN = ok.filter(t => !wl.tickers.includes(t)), unN = unknown.filter(t => !wl.tickers.includes(t));
+    if (!okN.length && !unN.length) { pv.innerHTML = dup.length ? `All ${dup.length} are already on this list.` : 'Paste, then check the list below before adding.'; return; }
+    pv.innerHTML = `${okN.length ? `<div><b>${okN.length} ticker${okN.length > 1 ? 's' : ''} to add:</b> ${okN.map(esc).join(', ')}</div>` : ''}
+      ${unN.length ? `<div style="margin-top:4px" class="down"><b>${unN.length} not recognized:</b> ${unN.map(esc).join(', ')}</div><label class="small"><input type="checkbox" id="wlMassUn"> Add these too (small caps, new listings or typos — they'll load on demand)</label>` : ''}
+      ${dup.length ? `<div class="tiny">Already on the list, skipped: ${dup.map(esc).join(', ')}</div>` : ''}
+      <div class="row" style="margin-top:8px;gap:8px"><button class="btn pri sm" id="wlMassGo">Add ${okN.length + (unN.length && !okN.length ? unN.length : 0)}</button><button class="btn sm ghost" id="wlMassX">Clear</button></div>`;
+    const go = el.querySelector('#wlMassGo'), un = el.querySelector('#wlMassUn');
+    const cnt = () => okN.length + (un && un.checked ? unN.length : 0); if (un) { un.checked = !okN.length; un.onchange = () => go.textContent = `Add ${cnt()}`; } go.textContent = `Add ${cnt()}`;
+    go.onclick = async () => { const list = okN.concat(un && un.checked ? unN : []); if (!list.length) return; go.disabled = true; go.textContent = 'Adding…'; await addList(list); toast(`Added ${list.length} ticker${list.length > 1 ? 's' : ''}`); };
+    el.querySelector('#wlMassX').onclick = () => { ta.value = ''; preview(); };
+  };
+  ta.oninput = debounce(preview, 250); ta.focus();
+}
 function wlColumns(wl, view) {
   const o = document.createElement('div'); o.className = 'modal';
   let cols = [...view.cols]; const labels = { ...(view.labels || {}) };
