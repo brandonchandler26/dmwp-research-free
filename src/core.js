@@ -205,20 +205,38 @@ const GH = {
     const url = `https://api.github.com/repos/${g.owner}/${g.repo}/contents/${path}` + (opts.method ? '' : `?ref=${g.branch || 'main'}`);
     const r = await fetch(url, { ...opts, headers: { Authorization: `Bearer ${g.token}`, Accept: 'application/vnd.github+json', 'Content-Type': 'application/json' } });
     if (r.status === 404) return null;
-    if (!r.ok) throw new Error(`GitHub ${r.status}`);
+    if (!r.ok) throw new Error(r.status === 401 || r.status === 403 ? GH.why(r.status) : `GitHub ${r.status}`);
     return r.json();
   },
   async raw(path) {
     const g = WS.settings.gh;
     const r = await fetch(`https://api.github.com/repos/${g.owner}/${g.repo}/contents/${path}?ref=${g.branch || 'main'}`, { cache: 'no-store', headers: { Authorization: `Bearer ${g.token}`, Accept: 'application/vnd.github.raw+json' } });
     if (r.status === 404) return null;
-    if (!r.ok) throw new Error(`GitHub ${r.status}`);
+    if (!r.ok) throw new Error(r.status === 401 || r.status === 403 ? GH.why(r.status) : `GitHub ${r.status}`);
     return r.json();
+  },
+  /* plain-English reason for a GitHub error code */
+  why(status) {
+    return status === 401 ? 'GitHub 401 — the token saved in Settings → GitHub connection is wrong, expired, or was regenerated. Paste the current token there and Save.'
+      : status === 403 ? 'GitHub 403 — the token works but lacks permission: it needs Repository access to this repo and Contents: Read and write.'
+      : status === 404 ? 'GitHub 404 — check the username and repo name, and that the token was given access to this repo.'
+      : 'GitHub ' + status;
+  },
+  /* real check of a token: read the repo, then try a write that GitHub rejects as stale (409/422) without changing anything */
+  async test() {
+    const g = WS.settings.gh, h = { Authorization: `Bearer ${g.token}`, Accept: 'application/vnd.github+json', 'Content-Type': 'application/json' };
+    const r = await fetch(`https://api.github.com/repos/${g.owner}/${g.repo}`, { headers: h });
+    if (!r.ok) return { ok: false, msg: GH.why(r.status) };
+    const u = `https://api.github.com/repos/${g.owner}/${g.repo}/contents/.token-check`;   // repo root: no workflow watches it
+    const w = await fetch(u, { method: 'PUT', headers: h, body: JSON.stringify({ message: 'token check', content: '', sha: '0000000000000000000000000000000000000000', branch: g.branch || 'main' }) });
+    if (w.status === 401 || w.status === 403) return { ok: false, msg: GH.why(w.status) };
+    if (w.ok) { const j = await w.json().catch(() => null); const sha = j && j.content && j.content.sha; if (sha) await fetch(u, { method: 'DELETE', headers: h, body: JSON.stringify({ message: 'token check cleanup', sha, branch: g.branch || 'main' }) }).catch(() => { }); }
+    return { ok: true, msg: 'Connected to GitHub ✓ — token can read and write' };
   },
   async dispatch(tickers) {
     const g = WS.settings.gh;
     const r = await fetch(`https://api.github.com/repos/${g.owner}/${g.repo}/dispatches`, { method: 'POST', headers: { Authorization: `Bearer ${g.token}`, Accept: 'application/vnd.github+json', 'Content-Type': 'application/json' }, body: JSON.stringify({ event_type: 'fetch', client_payload: { tickers: tickers.join(',') } }) });
-    if (!r.ok) throw new Error(`GitHub ${r.status} — token needs Contents: read & write`);
+    if (!r.ok) throw new Error(GH.why(r.status));
   },
   payload() { return { v: 2, savedAt: new Date().toISOString(), models: WS.models, watchlists: WS.watchlists, holdingsTrack: WS.holdingsTrack, wlViews: WS.wlViews || [], alerts: WS.alerts || [], tomb: WS.tomb }; },
   decode(f) { return JSON.parse(decodeURIComponent(escape(atob(f.content.replace(/\n/g, ''))))); },

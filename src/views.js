@@ -891,7 +891,7 @@ async function vBonds(c) {
     try {
       const g = WS.settings.gh, t0 = Date.now();
       const r = await fetch(`https://api.github.com/repos/${g.owner}/${g.repo}/dispatches`, { method: 'POST', headers: { Authorization: `Bearer ${g.token}`, Accept: 'application/vnd.github+json' }, body: JSON.stringify({ event_type: 'cusip', client_payload: { cusips: c } }) });
-      if (!r.ok) throw new Error('GitHub ' + r.status);
+      if (!r.ok) throw new Error(GH.why(r.status));
       while (!b && Date.now() - t0 < 180000) { await new Promise(r => setTimeout(r, 5000)); if (location.hash !== '#/bonds/' + c) return; const m = $('#bMsg'); if (m) m.textContent = `Looking up ${c}… ${Math.round((Date.now() - t0) / 1000)}s (usually ~30s)`; try { b = await GH.raw(`data/bonds/${c}.json`); } catch (e) { } }
     } catch (e) { out.innerHTML = `<div class="notice warn">${esc(e.message)}</div>`; return; }
     if (!b) { out.innerHTML = '<div class="notice warn">Still waiting — check the repo\'s Actions tab.</div>'; return; }
@@ -1263,7 +1263,7 @@ function vSettings() {
   $('#sFmpSave').onclick = () => { WS.settings.fmp = $('#sFmp').value.trim(); saveWS(false); D.quotes = {}; FMPX._c.clear(); toast('Saved'); };
   $('#sFmpTest').onclick = async () => { WS.settings.fmp = $('#sFmp').value.trim(); FMPX._c.clear(); const q = await FMPX.one('quote', { symbol: 'SPY' }, 0); $('#sFmpMsg').innerHTML = q && q.price ? `<span class="up">✓ Working</span> — SPY ${fmt.p(q.price)} real-time. Click Save to keep it.` : '<span class="down">✕ No answer from FMP with that key.</span>'; };
   $('#gSave').onclick = async () => { Object.assign(g, { owner: $('#gOwner').value.trim().toLowerCase(), repo: $('#gRepo').value.trim().toLowerCase(), token: $('#gTok').value.trim(), auto: $('#gAuto').checked }); saveWS(false);
-    try { const r = await fetch(`https://api.github.com/repos/${g.owner}/${g.repo}`, { headers: { Authorization: `Bearer ${g.token}` } }); const j = await r.json(); toast(r.ok && j.permissions && j.permissions.push ? 'Connected to GitHub ✓' : r.ok ? 'Connected, but the token can\'t write — give it Contents: Read and write' : 'GitHub said ' + r.status + ' — check username, repo and token'); } catch (e) { toast('Could not reach GitHub'); } };
+    try { const t = await GH.test(); GH.lastErr = t.ok ? null : t.msg; syncDot(); toast(t.msg, t.ok ? 2600 : 9000); if (t.ok) GH.pull(true); } catch (e) { toast('Could not reach GitHub'); } };
   $('#gPull').onclick = async () => { await GH.pull(); };
   dataSourcesCard().then(h => { const el = $('#dsCard'); if (el) el.innerHTML = h; });
   const safe = () => { const el = $('#sSafe'); if (!el) return; const last = g.lastSync ? new Date(g.lastSync).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : null;

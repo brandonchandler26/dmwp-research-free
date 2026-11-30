@@ -95,7 +95,8 @@ const ok=(c,m)=>{if(!c){console.log('FAIL',m);process.exitCode=1}else console.lo
     ok(drag>0.009&&drag<0.0125,`fee ${fm}: 1%/yr costs about 1% over a year (gross-net ${(drag*100).toFixed(3)}%)`);
     const nCharges=r.bt.feeDaily.filter(x=>Math.abs(x)>1e-12).length;
     if(fm==='Q') ok(nCharges>=4&&nCharges<=5,`fee Q: charged at quarter ends (${nCharges} charges)`);
-    if(fm==='M') ok(nCharges>=12&&nCharges<=13,`fee M: charged at month ends (${nCharges})`);
+    // 11 on a month's last day: that month's charge lands once the next month's first bar exists
+    if(fm==='M') ok(nCharges>=11&&nCharges<=13,`fee M: charged at month ends (${nCharges})`);
   }
 
   // ---- every window is a slice of one continuous history ----
