@@ -419,7 +419,7 @@ function wlColumns(wl, view) {
     <div class="colpick">
       <div><input class="in" id="cpQ" placeholder="Search ${WCOLS.length} columns…" value="${esc(q)}" style="width:100%;margin-bottom:8px">
         <div class="cplist">${groups.map(g => { const cs = WCOLS.filter(c => c.g === g && (!ql || (c.l + ' ' + c.desc + ' ' + g).toLowerCase().includes(ql))); return cs.length ? `<div class="cpg">${esc(g)}</div>${cs.map(c => `<label class="cpi"><input type="checkbox" data-c="${c.id}" ${cols.includes(c.id) ? 'checked' : ''}><span><b>${esc(c.l)}</b><br><span class="tiny muted">${esc(c.desc)}</span></span></label>`).join('')}` : ''; }).join('')}</div></div>
-      <div><div class="cpg">Shown (in order) — ${cols.length}</div><div class="cpord">${cols.map((id, i) => `<div class="cpo"><span>${esc(labels[id] || WCOL[id].l)}</span><span><button class="btn sm ghost" data-up="${i}" title="Move up">↑</button><button class="btn sm ghost" data-dn="${i}" title="Move down">↓</button><button class="btn sm ghost" data-rn="${id}" title="Rename">✎</button><button class="btn sm ghost" data-rx="${id}" title="Remove">✕</button></span></div>`).join('')}</div>
+      <div><div class="cpg">Shown (in order) — ${cols.length}</div><div class="cpord">${cols.map((id, i) => `<div class="cpo" data-i="${i}"><span class="cpl"><span class="cph" data-drag="${i}" title="Drag to reorder">⠿</span>${esc(labels[id] || WCOL[id].l)}</span><span><button class="btn sm ghost" data-up="${i}" title="Move up">↑</button><button class="btn sm ghost" data-dn="${i}" title="Move down">↓</button><button class="btn sm ghost" data-rn="${id}" title="Rename">✎</button><button class="btn sm ghost" data-rx="${id}" title="Remove">✕</button></span></div>`).join('')}</div>
         <div class="cpg" style="margin-top:12px">Benchmark for relative, beta &amp; capture columns</div>
         <input class="in" id="cpB" value="${esc(WS.settings.wlBench || 'SPY')}" style="width:120px;text-transform:uppercase">
         <div class="cpg" style="margin-top:12px">Options</div>
@@ -433,6 +433,29 @@ function wlColumns(wl, view) {
       <button class="btn pri" data-ok>Apply${view.builtin ? '' : ' & save'}</button></div></div>`;
     const qi = o.querySelector('#cpQ'); qi.oninput = () => { const p = qi.selectionStart; render(qi.value); const n = o.querySelector('#cpQ'); n.focus(); n.setSelectionRange(p, p); };
     o.querySelectorAll('[data-c]').forEach(cb => cb.onchange = () => { const id = cb.dataset.c; cols = cb.checked ? [...cols, id] : cols.filter(x => x !== id); render(qi.value); });
+    // drag a row by its ⠿ handle (mouse, touch or pen); the list auto-scrolls near its edges
+    o.querySelectorAll('[data-drag]').forEach(hd => hd.onpointerdown = e => {
+      e.preventDefault();
+      const box = o.querySelector('.cpord'), row = hd.closest('.cpo');
+      row.classList.add('drag');   // listen on window: moving the row in the DOM would drop a pointer capture on the handle
+      let lastY = e.clientY, timer = null;
+      const place = y => {
+        const rows = [...box.querySelectorAll('.cpo')].filter(r => r !== row);
+        const after = rows.find(r => { const b = r.getBoundingClientRect(); return y < b.top + b.height / 2; });
+        if (after) box.insertBefore(row, after); else box.appendChild(row);
+      };
+      const edge = () => { const b = box.getBoundingClientRect(), d = lastY < b.top + 30 ? -8 : lastY > b.bottom - 30 ? 8 : 0; if (d) { box.scrollTop += d; place(lastY); } };
+      timer = setInterval(edge, 16);
+      const move = ev => { if (ev.pointerId !== e.pointerId) return; ev.preventDefault(); lastY = ev.clientY; place(ev.clientY); };
+      const end = ev => {
+        if (ev.pointerId !== e.pointerId) return;
+        clearInterval(timer); window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', end); window.removeEventListener('pointercancel', end);
+        const st = box.scrollTop, order = [...box.querySelectorAll('.cpo')].map(r => cols[+r.dataset.i]);
+        if (order.join() !== cols.join()) cols = order;
+        render(qi.value); const nb = o.querySelector('.cpord'); if (nb) nb.scrollTop = st;
+      };
+      window.addEventListener('pointermove', move, { passive: false }); window.addEventListener('pointerup', end); window.addEventListener('pointercancel', end);
+    });
     o.querySelectorAll('[data-up]').forEach(b => b.onclick = () => { const i = +b.dataset.up; if (i > 0) [cols[i - 1], cols[i]] = [cols[i], cols[i - 1]]; render(qi.value); });
     o.querySelectorAll('[data-dn]').forEach(b => b.onclick = () => { const i = +b.dataset.dn; if (i < cols.length - 1) [cols[i + 1], cols[i]] = [cols[i], cols[i + 1]]; render(qi.value); });
     o.querySelectorAll('[data-rx]').forEach(b => b.onclick = () => { cols = cols.filter(x => x !== b.dataset.rx); render(qi.value); });
