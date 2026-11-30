@@ -341,8 +341,8 @@ async function vWatch() {
   $('#wlView').onchange = async e => {
     if (e.target.value !== '__new') { wl.view = e.target.value; persist(); vWatch(); return; }
     e.target.value = view.id;   // until a name is given
-    const n = await ask('Name for the new view (starts with the current columns — edit them next)', 'My view'); if (!n) return;
-    const nv = { id: 'u' + uid(), name: n.trim(), cols: [...view.cols], labels: { ...(view.labels || {}) }, ret: view.ret, heat: view.heat, sum: view.sum };
+    const n = await ask('Name for the new view — pick its columns next', 'My view'); if (!n) return;
+    const nv = { id: 'u' + uid(), name: n.trim(), cols: [], labels: {}, ret: view.ret, heat: view.heat, sum: view.sum };   // blank slate
     WV.save(nv); wl.view = nv.id; persist(); vWatch(); wlColumns(wl, WV.get(nv.id));
   };
   $('#wlCols').onclick = () => wlColumns(wl, view);
