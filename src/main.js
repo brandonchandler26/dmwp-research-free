@@ -60,3 +60,16 @@ function setupSearch() {
   route();
   document.addEventListener('visibilitychange', () => { if (!document.hidden) QW.tick(); });
 })();
+
+/* 👁 show/hide on every key or token field (any input type=password), wherever it appears */
+function addEyes(root) {
+  (root.querySelectorAll ? root : document).querySelectorAll('input[type=password]:not([data-eye])').forEach(inp => {
+    inp.dataset.eye = '1'; inp.setAttribute('autocapitalize', 'off'); inp.setAttribute('autocorrect', 'off'); inp.spellcheck = false;
+    const w = document.createElement('span'); w.className = 'pwwrap'; inp.parentNode.insertBefore(w, inp); w.appendChild(inp);
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'pweye'; b.title = 'Show / hide'; b.setAttribute('aria-label', 'Show or hide what you typed');
+    const icon = () => { b.textContent = inp.type === 'password' ? '👁' : '🙈'; }; icon();
+    b.onclick = e => { e.preventDefault(); inp.type = inp.type === 'password' ? 'text' : 'password'; icon(); inp.focus(); };
+    w.appendChild(b);
+  });
+}
+new MutationObserver(ms => ms.forEach(m => m.addedNodes.forEach(n => { if (n.nodeType === 1) addEyes(n.matches && n.matches('input[type=password]') ? n.parentNode : n); }))).observe(document.documentElement, { childList: true, subtree: true });

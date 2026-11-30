@@ -249,3 +249,5 @@ table.t th[data-tk-dir]:not([data-tk-dir=""])::after{content:" " attr(data-tk-di
 
 /* tables whose cells should wrap (long text, e.g. setup guide) */
 .wrapt td,.wrapt th,table.wrapt td{white-space:normal!important;min-width:90px}
+
+.pwwrap{display:flex;align-items:center;gap:6px;flex:1;min-width:0;width:100%}.pwwrap>input{flex:1;min-width:0}.pweye{flex:none;border:1px solid var(--line,#ccc);background:transparent;border-radius:8px;padding:6px 9px;font-size:16px;line-height:1;cursor:pointer}

@@ -1304,13 +1304,13 @@ function vSettings() {
   <div class="card"><h2>Appearance &amp; backup</h2><div class="row" style="margin-bottom:10px;align-items:center"><label class="small muted">Time zone for times shown</label><select class="in sm" id="sTz">${[['auto', `This device (${Intl.DateTimeFormat().resolvedOptions().timeZone || '?'})`], ['America/New_York', 'Eastern — market time'], ['America/Chicago', 'Central'], ['America/Denver', 'Mountain'], ['America/Phoenix', 'Arizona'], ['America/Los_Angeles', 'Pacific'], ['America/Anchorage', 'Alaska'], ['Pacific/Honolulu', 'Hawaii'], ['UTC', 'UTC']].map(([k, l]) => `<option value="${k}" ${LS.get('dmwp:tz', 'auto') === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select><span class="tiny muted">Chart times, quote stamps and session hours. Saved on this device. Market logic (sessions, closes) always runs on exchange time.</span></div><div class="row"><div class="seg" id="sTheme">${[['light', 'Light (brand)'], ['dark', 'Terminal (dark)']].map(([k, l]) => `<button data-k="${k}" class="${WS.settings.theme === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>
     <div class="row" style="margin-top:10px"><button class="btn" id="sExp">Back up to file</button><label class="btn">Restore from file<input type="file" id="sImp" accept=".json" hidden></label><button class="btn danger" id="sReset">Reset to samples</button></div></div>
   </div><div>
-  <div class="card"><h2>Data status</h2><table class="t small"><tr><td class="txt">Mode</td><td class="txt l"><b>${D.mode === 'demo' ? 'Demo (synthetic data)' : 'Live (GitHub data robot)'}</b></td></tr>
+  <div class="card"><h2>Data status</h2><div class="tbl-wrap"><table class="t small wrapt" style="table-layout:auto;word-break:break-word"><tr><td class="txt">Mode</td><td class="txt l"><b>${D.mode === 'demo' ? 'Demo (synthetic data)' : 'Live (GitHub data robot)'}</b></td></tr>
     ${['prices', 'intraday', 'holdings', 'macro'].map(k => `<tr><td class="txt">${k}</td><td class="txt l">${st[k] ? esc(new Date(st[k].at).toLocaleString()) + (st[k].missing && st[k].missing.length ? ` · missing: ${esc(st[k].missing.join(', '))}` : '') : '—'}</td></tr>`).join('')}
     ${st.health ? `<tr><td class="txt">Health check</td><td class="txt l ${st.health.ok ? 'up' : 'down'}">${st.health.ok ? '✓ all checks passed' : '⚠ ' + esc(st.health.problems.slice(0, 4).join(' · '))} <span class="muted">(${esc(new Date(st.health.at).toLocaleString())})</span></td></tr>` : ''}
     ${st.prices && st.prices.guarded && st.prices.guarded.length ? `<tr><td class="txt">Protected</td><td class="txt l">${esc(st.prices.guarded.length)} bad downloads rejected, prior data kept</td></tr>` : ''}
-    <tr><td class="txt">Tickers loaded</td><td class="txt l">${D.universe.size}</td></tr><tr><td class="txt">Funds with holdings</td><td class="txt l">${Object.keys(D.hindex || {}).length}</td></tr></table>
+    <tr><td class="txt">Tickers loaded</td><td class="txt l">${D.universe.size}</td></tr><tr><td class="txt">Funds with holdings</td><td class="txt l">${Object.keys(D.hindex || {}).length}</td></tr></table></div>
     ${st.holdings && st.holdings.log ? `<details style="margin-top:8px"><summary class="small">Holdings run log</summary><table class="t small">${st.holdings.log.map(x => `<tr><td>${esc(x.t)}</td><td class="txt l ${x.ok ? 'up' : 'down'}">${x.ok ? `${esc(x.src)} · ${x.n} holdings · ${x.events} changes` : esc((x.err || []).join(' | '))}</td></tr>`).join('')}</table></details>` : ''}</div>
-  <div class="card"><h2>Where the data comes from</h2><table class="t small">
+  <div class="card"><h2>Where the data comes from</h2><div class="tbl-wrap"><table class="t small wrapt" style="table-layout:auto;word-break:break-word">
     <tr><td class="txt l">Daily prices, NAVs, total return, dividends, splits</td><td class="txt l">FMP (checked against history on file) · Tiingo, then Yahoo, only if FMP fails a ticker</td></tr>
     <tr><td class="txt l">Intraday 5-min bars, futures board</td><td class="txt l">FMP every 15 min · Yahoo backup (and yen futures)</td></tr>
     <tr><td class="txt l">Real-time + pre/after-market quotes</td><td class="txt l">FMP (robot every 15 min; live with the key above)</td></tr>
@@ -1319,7 +1319,7 @@ function vSettings() {
     <tr><td class="txt l">Treasury yields</td><td class="txt l">FMP · FRED backup</td></tr>
     <tr><td class="txt l">Company research, calendars, economy, screener, Congress / insiders / 13F</td><td class="txt l">FMP</td></tr>
     <tr><td class="txt l">Bond / Treasury CUSIPs</td><td class="txt l">TreasuryDirect, OpenFIGI (FMP covers stock &amp; fund CUSIPs only)</td></tr>
-    <tr><td class="txt l">Hyperliquid perps</td><td class="txt l">Hyperliquid's own API</td></tr></table>
+    <tr><td class="txt l">Hyperliquid perps</td><td class="txt l">Hyperliquid's own API</td></tr></table></div>
     <p class="tiny muted">FMP is a licensed commercial feed. Even so, for client-facing material follow RBC compliance on approved data sources.</p></div>
   </div></div>`;
   $('#sMvSave').onclick = () => { WS.settings.massive = $('#sMv').value.trim(); saveWS(false); MV.host = null; toast('Saved'); };
