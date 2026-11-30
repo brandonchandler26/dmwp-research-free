@@ -1,0 +1,1180 @@
+/* ===== DMWP Research — core: utils, workspace, data layer, demo data, indicators, portfolio engine ===== */
+'use strict';
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const LS = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } }
+};
+const isNum = v => typeof v === 'number' && isFinite(v);
+const fmt = {
+  p(v, d = 2) { return isNum(v) ? v.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d }) : '—'; },
+  pct(v, d = 2, sign = true) { return isNum(v) ? (sign && v > 0 ? '+' : '') + (v * 100).toFixed(d) + '%' : '—'; },
+  pp(v, d = 2) { return isNum(v) ? (v > 0 ? '+' : '') + v.toFixed(d) : '—'; },   // already in percent points
+  w(v, d = 2) { return isNum(v) ? v.toFixed(d) + '%' : '—'; },
+  big(v) { if (!isNum(v)) return '—'; const a = Math.abs(v); return a >= 1e12 ? (v / 1e12).toFixed(2) + 'T' : a >= 1e9 ? (v / 1e9).toFixed(2) + 'B' : a >= 1e6 ? (v / 1e6).toFixed(1) + 'M' : a >= 1e3 ? (v / 1e3).toFixed(0) + 'K' : v.toFixed(0); },
+  x(v, d = 2) { return isNum(v) ? v.toFixed(d) : '—'; },
+};
+const cls = v => !isNum(v) || v === 0 ? '' : v > 0 ? 'up' : 'down';
+const heat = (v, scale = 0.1) => { if (!isNum(v)) return ''; const a = Math.min(1, Math.abs(v) / scale) * 0.32; return `background:${v >= 0 ? `rgba(31,138,76,${a})` : `rgba(192,57,43,${a})`}`; };
+function toast(msg, ms = 2600) { const d = document.createElement('div'); d.className = 'toast'; d.textContent = msg; document.body.appendChild(d); setTimeout(() => d.remove(), ms); }
+/* In-page dialogs (browser prompt/confirm are blocked in some embedded viewers) */
+function dlg(html, buttons) {
+  return new Promise(res => {
+    const o = document.createElement('div'); o.className = 'modal';
+    o.innerHTML = `<div class="mbox">${html}<div class="row" style="justify-content:flex-end;margin-top:14px">${buttons.map((b, i) => `<button class="btn ${b.pri ? 'pri' : ''}" data-i="${i}">${b.l}</button>`).join('')}</div></div>`;
+    document.body.appendChild(o);
+    const inp = o.querySelector('input,select'); if (inp) { inp.focus(); if (inp.select) inp.select(); }
+    const done = i => { const v = inp ? inp.value : null; o.remove(); res(i === null ? null : buttons[i].v === undefined ? v : buttons[i].v); };
+    o.querySelectorAll('button[data-i]').forEach(b => b.onclick = () => done(+b.dataset.i));
+    o.onclick = e => { if (e.target === o) done(null); };
+    o.addEventListener('keydown', e => { if (e.key === 'Enter') done(buttons.findIndex(b => b.pri)); if (e.key === 'Escape') done(null); });
+  });
+}
+const ask = (title, def = '') => dlg(`<h3>${esc(title)}</h3><input class="in" style="width:100%" value="${esc(def)}">`, [{ l: 'Cancel', v: null }, { l: 'OK', pri: 1 }]);
+const sure = msg => dlg(`<p style="margin:0">${esc(msg)}</p>`, [{ l: 'Cancel', v: false }, { l: 'Yes', pri: 1, v: true }]);
+const choose = (title, opts) => dlg(`<h3>${esc(title)}</h3><select class="in" style="width:100%">${opts.map((o, i) => `<option value="${i}">${esc(o)}</option>`).join('')}</select>`, [{ l: 'Cancel', v: null }, { l: 'Add', pri: 1 }]);
+const debounce = (f, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => f(...a), ms); }; };
+const safeT = t => t.replace('^', '_').replace('/', '-');
+const nyNow = () => new Date(new Date().toLocaleString('en-US', { timeZone: 'America/New_York' }));
+function marketOpen() { const n = nyNow(), d = n.getDay(), m = n.getHours() * 60 + n.getMinutes(); return d >= 1 && d <= 5 && m >= 570 && m < 960; }
+const ymd = d => d.toISOString().slice(0, 10);
+
+/* ---------- Workspace (models, watchlists, settings) ---------- */
+const DEFAULT_WS = {
+  v: 1,
+  models: [
+    { id: 'm1', name: 'Growth Sleeve (sample)', benchmark: 'QQQ', rebalance: 'Q', holdings: [{ t: 'SCHG', w: 25 }, { t: 'QQQ', w: 25 }, { t: 'ILCG', w: 25 }, { t: 'FAGCX', w: 25 }], notes: '' },
+    { id: 'm2', name: 'Value Sleeve (sample)', benchmark: 'SPY', rebalance: 'Q', holdings: [{ t: 'SCHV', w: 25 }, { t: 'DGRO', w: 25 }, { t: 'FVAL', w: 25 }, { t: 'SCHD', w: 25 }], notes: '' },
+    { id: 'm3', name: 'Balanced 60/40 (sample)', benchmark: 'SPY 60, AGG 40', rebalance: 'Q', holdings: [{ t: 'VOO', w: 30 }, { t: 'SCHG', w: 10 }, { t: 'SCHD', w: 10 }, { t: 'VEA', w: 7 }, { t: 'IEMG', w: 3 }, { t: 'BND', w: 25 }, { t: 'BIV', w: 10 }, { t: 'CASH', w: 5 }], notes: '' },
+  ],
+  watchlists: [
+    { id: 'w1', name: 'Core Sleeves', tickers: ['SCHG', 'QQQ', 'ILCG', 'WINN', 'FAGCX', 'SCHV', 'DGRO', 'FVAL', 'SCHD', 'DYNF', 'VOO'] },
+    { id: 'w2', name: 'Sectors', tickers: ['XLK', 'XLC', 'XLY', 'XLF', 'XLV', 'XLI', 'XLP', 'XLE', 'XLB', 'XLU', 'XLRE'] },
+    { id: 'w3', name: 'Macro', tickers: ['SPY', 'QQQ', 'IWM', 'EFA', 'EEM', 'AGG', 'TLT', 'HYG', 'GLD', 'USO', 'UUP', '^VIX', '^TNX'] },
+  ],
+  holdingsTrack: [],
+  settings: { theme: 'light', finnhub: '', fmp: '', gh: { owner: '', repo: '', branch: 'main', token: '', auto: true } }
+};
+let WS = LS.get('dmwp:ws', null) || JSON.parse(JSON.stringify(DEFAULT_WS));
+WS.settings = Object.assign({}, DEFAULT_WS.settings, WS.settings || {});
+WS.settings.gh = Object.assign({}, DEFAULT_WS.settings.gh, WS.settings.gh || {});
+WS.holdingsTrack = WS.holdingsTrack || [];
+WS.tomb = WS.tomb || {};
+/* ---------- Workspace safety: change stamps, tombstones, version history ----------
+   Every model/watchlist carries u = last-edit time; deleted ids leave a tombstone, so two devices can be
+   merged without losing either side's work (newest edit wins per item; nothing is silently dropped). */
+const WSX = {
+  last: null,   // id -> JSON at last save (to detect which items changed)
+  sig(x) { const { u, ...rest } = x; return JSON.stringify(rest); },
+  stamp() {
+    const now = Date.now(), cur = {};
+    for (const x of [...WS.models, ...WS.watchlists, ...(WS.wlViews || []), ...(WS.alerts || [])]) { if (!x.id) x.id = uid(); const s = WSX.sig(x); cur[x.id] = s; if (WSX.last && WSX.last[x.id] !== s) x.u = now; if (!x.u) x.u = WSX.last ? now : 1; }
+    if (WSX.last) for (const id of Object.keys(WSX.last)) if (!(id in cur)) WS.tomb[id] = now;
+    WSX.last = cur;
+  },
+  merge(remote) {
+    // first sync from an older-format copy: GitHub's version wins unless this device has unsent edits
+    if (!(remote.v >= 2) && !WS.dirty) for (const x of [...(remote.models || []), ...(remote.watchlists || [])]) x.u = Date.now();
+    const tomb = { ...(remote.tomb || {}) }; for (const [k, v] of Object.entries(WS.tomb)) tomb[k] = Math.max(v, tomb[k] || 0);
+    const pick = (a = [], b = []) => {
+      const m = new Map(); for (const x of [...a, ...b]) { const y = m.get(x.id); if (!y || (x.u || 0) > (y.u || 0)) m.set(x.id, x); }
+      const order = [...a, ...b].map(x => x.id).filter((id, i, arr) => arr.indexOf(id) === i);
+      return order.map(id => m.get(id)).filter(x => !(tomb[x.id] > (x.u || 0)));
+    };
+    const before = JSON.stringify([WS.models, WS.watchlists, WS.holdingsTrack, WS.wlViews, WS.alerts]);
+    WS.models = pick(WS.models, remote.models); WS.watchlists = pick(WS.watchlists, remote.watchlists); WS.wlViews = pick(WS.wlViews || [], remote.wlViews || []); WS.alerts = pick(WS.alerts || [], remote.alerts || []);
+    WS.holdingsTrack = [...new Set([...(WS.holdingsTrack || []), ...(remote.holdingsTrack || [])])];
+    const cut = Date.now() - 365 * 864e5; for (const k of Object.keys(tomb)) if (tomb[k] < cut) delete tomb[k];
+    WS.tomb = tomb; syncComposites(); WSX.last = null; WSX.stamp();
+    return before !== JSON.stringify([WS.models, WS.watchlists, WS.holdingsTrack, WS.wlViews, WS.alerts]);
+  },
+  // rolling local history: last 40 versions, at most one every 5 minutes, plus one before any merge/restore
+  snap(label, force) {
+    const h = LS.get('dmwp:wshist', []), last = h[h.length - 1], now = Date.now();
+    if (!force && last && now - last.at < 5 * 60e3) { last.at = now; last.data = GH.payload(); }
+    else h.push({ at: now, label: label || 'Auto-save', data: GH.payload() });
+    while (h.length > 40 || (h.length > 5 && !LS.set('dmwp:wshist', h))) h.shift();
+    LS.set('dmwp:wshist', h);
+  },
+  restore(data) { WSX.snap('Before restore', true); WS.models = data.models || WS.models; WS.watchlists = data.watchlists || WS.watchlists; WS.holdingsTrack = data.holdingsTrack || WS.holdingsTrack; if (data.wlViews) WS.wlViews = data.wlViews; if (data.alerts) WS.alerts = data.alerts; WSX.last = null; WSX.stamp(); for (const x of [...WS.models, ...WS.watchlists, ...(WS.wlViews || []), ...(WS.alerts || [])]) { x.u = Date.now(); delete WS.tomb[x.id]; } saveWS(); }
+};
+/* ---------- Composite models: e.g. 60/40 = 60% of the Equity model + 40% of the Fixed Income model, looked through to the funds.
+   m.comp = [{ ref: <model id> | <ticker>, w: % }]; m.compBench !== false -> benchmark blended from the parts' benchmarks.
+   Holdings (and dated allocation versions) are regenerated from the parts whenever anything is saved. */
+function holdingsAt(m, date) {
+  if (!date || !m.versions || !m.versions.length) return m.holdings || [];
+  const v = m.versions.filter(x => x.from <= date).sort((a, b) => a.from < b.from ? 1 : -1)[0] || m.versions.slice().sort((a, b) => a.from < b.from ? -1 : 1)[0];
+  return v.holdings || [];
+}
+const compPart = ref => WS.models.find(x => x.id === ref) || null;
+function compositeFlatten(parts, date = null, depth = 0, seen = new Set()) {
+  const acc = new Map(), add = (t, w, proxy) => { const o = acc.get(t) || { t, w: 0 }; o.w += w; if (proxy && !o.proxy) o.proxy = proxy; acc.set(t, o); };
+  for (const p of parts || []) {
+    const pw = +p.w || 0; if (!pw) continue;
+    const m = compPart(p.ref);
+    if (!m) { if (p.ref && !/^[a-z0-9]{7}$/.test(p.ref)) add(String(p.ref).toUpperCase(), pw); continue; }   // a plain ticker such as CASH or BIL
+    if (seen.has(m.id) || depth > 4) continue;
+    const hs = m.comp && m.comp.length ? compositeFlatten(m.comp, date, depth + 1, new Set([...seen, m.id])) : holdingsAt(m, date);
+    const tot = hs.reduce((a, h) => a + (+h.w || 0), 0) || 1;
+    hs.forEach(h => add(h.t, pw * (+h.w || 0) / tot, h.proxy));
+  }
+  return [...acc.values()].filter(h => h.w > 1e-9).map(h => ({ ...h, w: +h.w.toFixed(4) })).sort((a, b) => b.w - a.w);
+}
+function compositeDates(parts, depth = 0) {
+  const ds = new Set();
+  for (const p of parts || []) { const m = compPart(p.ref); if (!m || depth > 4) continue; (m.versions || []).forEach(v => ds.add(v.from)); if (m.comp) compositeDates(m.comp, depth + 1).forEach(d => ds.add(d)); }
+  return [...ds].sort();
+}
+function compositeBench(parts) {
+  // cash / ticker sleeves are benchmarked inside the last model sleeve, so 80 / 19.5 / 0.5 cash -> "ACWI 80, AGG 20"
+  const ms = (parts || []).filter(p => compPart(p.ref)), extra = (parts || []).filter(p => !compPart(p.ref)).reduce((a, p) => a + (+p.w || 0), 0);
+  if (ms.length) parts = ms.map((p, i) => i === ms.length - 1 ? { ...p, w: (+p.w || 0) + extra } : p);
+  const acc = new Map();
+  for (const p of parts || []) {
+    const pw = +p.w || 0, m = compPart(p.ref); if (!pw) continue;
+    const b = m ? parseBlend(m.benchmark || 'SPY') : [{ t: String(p.ref).toUpperCase(), w: 100 }];
+    const tot = b.reduce((a, x) => a + x.w, 0) || 1; b.forEach(x => acc.set(x.t, (acc.get(x.t) || 0) + pw * x.w / tot));
+  }
+  return [...acc.entries()].filter(([, w]) => w > 1e-6).sort((a, b) => b[1] - a[1]).map(([t, w]) => `${t} ${+w.toFixed(2)}`).join(', ');
+}
+/* returns the composites whose holdings changed (each change is written to that model's change log) */
+function syncComposites() {
+  const changed = [];
+  for (let pass = 0; pass < 3; pass++) {           // composites of composites settle within a few passes
+    let any = false;
+    for (const m of WS.models) {
+      if (!m.comp || !m.comp.length) continue;
+      const ds = compositeDates(m.comp);
+      const holdings = compositeFlatten(m.comp);
+      const versions = ds.length ? ds.map(d => ({ from: d, holdings: compositeFlatten(m.comp, d) })) : [];
+      const bench = m.compBench === false ? m.benchmark : (compositeBench(m.comp) || m.benchmark);
+      if (JSON.stringify([m.holdings, m.versions || [], m.benchmark]) === JSON.stringify([holdings, versions, bench])) continue;
+      const before = JSON.parse(JSON.stringify({ ...m, log: undefined }));
+      m.holdings = holdings; m.versions = versions; m.benchmark = bench;
+      if (typeof logModelChange === 'function') logModelChange(m, before, 'Auto-updated from ' + m.comp.map(p => (compPart(p.ref) || { name: p.ref }).name).join(' + '));
+      if (!changed.includes(m)) changed.push(m);
+      any = true;
+    }
+    if (!any) break;
+  }
+  return changed;
+}
+const saveWS = (sync = true) => {
+  const comp = syncComposites(); if (comp.length && typeof document !== 'undefined' && document.body) toast(`Updated ${comp.length} composite model${comp.length > 1 ? 's' : ''}`);
+  WSX.stamp(); WS.dirty = sync ? Date.now() : WS.dirty;
+  if (!LS.set('dmwp:ws', WS)) toast('⚠ Couldn\'t save on this device (storage full or blocked) — use Settings → Back up to file');
+  WSX.snap();
+  if (sync) GH.autoPush();
+};
+const uid = () => Math.random().toString(36).slice(2, 9);
+WSX.stamp();
+// ask the browser not to evict this site's storage (Safari/Chrome honor this for home-screen apps)
+try { navigator.storage && navigator.storage.persist && navigator.storage.persist().then(ok => { WSX.persisted = ok; }); } catch (e) { }
+
+function parseBlend(s) {
+  const out = [];
+  String(s || '').split(/[,\n;]+/).forEach(p => {
+    const mm = p.trim().match(/^(@.+?)(?:\s+([\d.]+)\s*%?)?$/);
+    if (mm) { out.push({ t: mm[1].trim().toUpperCase(), w: mm[2] ? +mm[2] : null }); return; }
+    const m = p.trim().match(/^([\^A-Za-z0-9.\-\/]+)\s*[:=]?\s*([\d.]+)?\s*%?$/);
+    if (m) out.push({ t: m[1].toUpperCase(), w: m[2] ? +m[2] : null });
+  });
+  if (out.length && out.every(x => x.w === null)) out.forEach(x => x.w = 100 / out.length);
+  return out.filter(x => x.w !== null);
+}
+function parseHoldingsText(txt) {
+  const rows = [];
+  String(txt || '').split(/\n|,(?=\s*[\^A-Za-z])/).forEach(line => {
+    const m = line.trim().match(/^([\^A-Za-z0-9.\-\/]+)[\s\t:=]+([\d.]+)\s*%?/);
+    if (m) rows.push({ t: m[1].toUpperCase(), w: +m[2] });
+  });
+  return rows;
+}
+
+/* ---------- GitHub sync (models + watchlists live in config/workspace.json) ---------- */
+const GH = {
+  ok() { const g = WS.settings.gh; return g.owner && g.repo && g.token; },
+  async req(path, opts = {}) {
+    const g = WS.settings.gh;
+    const url = `https://api.github.com/repos/${g.owner}/${g.repo}/contents/${path}` + (opts.method ? '' : `?ref=${g.branch || 'main'}`);
+    const r = await fetch(url, { ...opts, headers: { Authorization: `Bearer ${g.token}`, Accept: 'application/vnd.github+json', 'Content-Type': 'application/json' } });
+    if (r.status === 404) return null;
+    if (!r.ok) throw new Error(`GitHub ${r.status}`);
+    return r.json();
+  },
+  async raw(path) {
+    const g = WS.settings.gh;
+    const r = await fetch(`https://api.github.com/repos/${g.owner}/${g.repo}/contents/${path}?ref=${g.branch || 'main'}`, { cache: 'no-store', headers: { Authorization: `Bearer ${g.token}`, Accept: 'application/vnd.github.raw+json' } });
+    if (r.status === 404) return null;
+    if (!r.ok) throw new Error(`GitHub ${r.status}`);
+    return r.json();
+  },
+  async dispatch(tickers) {
+    const g = WS.settings.gh;
+    const r = await fetch(`https://api.github.com/repos/${g.owner}/${g.repo}/dispatches`, { method: 'POST', headers: { Authorization: `Bearer ${g.token}`, Accept: 'application/vnd.github+json', 'Content-Type': 'application/json' }, body: JSON.stringify({ event_type: 'fetch', client_payload: { tickers: tickers.join(',') } }) });
+    if (!r.ok) throw new Error(`GitHub ${r.status} — token needs Contents: read & write`);
+  },
+  payload() { return { v: 2, savedAt: new Date().toISOString(), models: WS.models, watchlists: WS.watchlists, holdingsTrack: WS.holdingsTrack, wlViews: WS.wlViews || [], alerts: WS.alerts || [], tomb: WS.tomb }; },
+  decode(f) { return JSON.parse(decodeURIComponent(escape(atob(f.content.replace(/\n/g, ''))))); },
+  // pull = MERGE (never overwrite): items edited on this device and not yet uploaded are kept
+  async pull(silent) {
+    if (!GH.ok()) return false;
+    try {
+      const f = await GH.req('config/workspace.json');
+      if (!f) { if (!silent) toast('No workspace on GitHub yet — push first'); return false; }
+      const js = GH.decode(f); GH.sha = f.sha;
+      WSX.snap('Before sync from GitHub', true);
+      const changed = WSX.merge(js);
+      LS.set('dmwp:ws', WS);
+      WS.settings.gh.lastSync = Date.now();
+      // local had edits GitHub didn't → send the merged copy back up
+      if (WS.dirty && changed) GH.push(true); else if (!changed) WS.dirty = 0;
+      LS.set('dmwp:ws', WS);
+      if (!silent) toast('Synced models & watchlists with GitHub');
+      return true;
+    } catch (e) { if (!silent) toast('GitHub sync failed: ' + e.message); GH.lastErr = e.message; return false; }
+  },
+  // push = fetch latest, merge, then write with the exact version we merged against (retries on a race)
+  async push(silent) {
+    if (!GH.ok()) return;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const cur = await GH.req('config/workspace.json');
+        if (cur && cur.sha !== GH.sha) { WSX.merge(GH.decode(cur)); LS.set('dmwp:ws', WS); }
+        const body = { message: 'workspace: update from app', branch: WS.settings.gh.branch || 'main', content: btoa(unescape(encodeURIComponent(JSON.stringify(GH.payload(), null, 1)))) };
+        if (cur) body.sha = cur.sha;
+        const r = await GH.req('config/workspace.json', { method: 'PUT', body: JSON.stringify(body) });
+        GH.sha = r && r.content && r.content.sha; WS.dirty = 0; WS.settings.gh.lastSync = Date.now(); LS.set('dmwp:ws', WS); GH.lastErr = null; syncDot();
+        if (!silent) toast('Saved to GitHub');
+        return true;
+      } catch (e) {
+        if (/409|422/.test(e.message) && attempt < 2) continue;   // someone else saved in between — re-merge and retry
+        GH.lastErr = e.message; syncDot();
+        toast('⚠ Not backed up to GitHub yet (' + e.message + ') — saved on this device; will retry');
+        setTimeout(() => GH.autoPush(), 60e3);
+        return false;
+      }
+    }
+  },
+};
+// little status dot on the gear: green = backed up, amber = waiting to upload, red = last upload failed
+function syncDot() { const g = document.getElementById('gearDot'); if (!g) return; g.className = 'syncdot ' + (!GH.ok() ? 'off' : GH.lastErr ? 'bad' : WS.dirty ? 'wait' : 'ok'); g.title = !GH.ok() ? 'Not connected to GitHub — data lives only on this device' : GH.lastErr ? 'Last GitHub save failed: ' + GH.lastErr : WS.dirty ? 'Changes waiting to upload' : 'Backed up to GitHub'; }
+if (typeof window !== 'undefined') window.addEventListener('online', () => { if (WS.dirty) GH.autoPush(); });
+GH.autoPush = debounce(() => { syncDot(); if (GH.ok() && WS.settings.gh.auto) GH.push(true); }, 4000);
+
+/* ---------- Data layer ---------- */
+const D = { mode: null, meta: {}, universe: new Set(), cache: {}, intra: {}, quotes: {}, qboard: null, hold: {}, chg: {}, feed: null, status: {}, yields: null, hindex: {} };
+const EDITION = /*EDITION*/'full';
+/* Free edition: each person's robot writes data into their OWN (private) GitHub repo with their own API keys, and the app
+   reads it from there with their GitHub token. The shared app page carries no data at all. */
+const dataRepo = () => { const g = (WS.settings || {}).gh || {}; return EDITION === 'free' && g.owner && g.repo && g.token ? g : null; };
+async function getJSON(url) {
+  const g = dataRepo();
+  if (g && /^data\//.test(url)) {
+    const r = await fetch(`https://api.github.com/repos/${g.owner}/${g.repo}/contents/${url}?ref=${encodeURIComponent(g.branch || 'main')}`, { cache: 'no-cache', headers: { Authorization: `Bearer ${g.token}`, Accept: 'application/vnd.github.raw+json' } });
+    if (!r.ok) throw new Error(r.status + ' ' + url); return r.json();
+  }
+  const r = await fetch(url, { cache: 'no-cache' }); if (!r.ok) throw new Error(r.status + ' ' + url); return r.json();
+}
+
+async function initData() {
+  try {
+    const u = await getJSON('data/universe.json');
+    D.mode = 'live';
+    (u.tickers || []).forEach(t => D.universe.add(t));
+    const [meta, status, hidx] = await Promise.all([getJSON('data/meta.json').catch(() => ({})), Promise.all(['prices', 'intraday', 'holdings', 'macro', 'health'].map(k => getJSON('data/status/' + k + '.json').then(v => [k, v]).catch(() => null))).then(async parts => { const st = await getJSON('data/status.json').catch(() => ({})); for (const p of parts) if (p) st[p[0]] = p[1]; return st; }), getJSON('data/holdings/index.json').catch(() => ({}))]);
+    D.meta = meta; D.status = status; D.hindex = hidx;
+  } catch (e) {
+    D.mode = 'demo';
+    Demo.init();
+  }
+}
+function prep(s) {
+  if (!s || s._prep) return s;
+  s.ac = s.ac || s.c; s._prep = true; return s;
+}
+async function prices(t) {
+  t = t.toUpperCase();
+  if (t === 'CASH') return null;
+  if (t.startsWith('@')) return modelSeries(t);
+  if (t in D.cache) return D.cache[t];
+  let s = null;
+  if (D.mode === 'demo') s = Demo.prices(t);
+  else {
+    try { s = await getJSON(`data/prices/${safeT(t)}.json`); } catch (e) { s = null; }
+    if (!s && GH.ok() && OD.known[t]) { try { s = await GH.raw(`data/prices/${safeT(t)}.json`); } catch (e) { s = null; } }
+  }
+  D.cache[t] = prep(s);
+  return D.cache[t];
+}
+async function intraday(t) {
+  t = t.toUpperCase();
+  if (t in D.intra) return D.intra[t];
+  let s = null;
+  if (D.mode === 'demo') s = Demo.intraday(t);
+  else {
+    try { s = await getJSON(`data/intraday/${safeT(t)}.json`); } catch (e) { s = null; }
+    if (!s && GH.ok() && OD.known[t]) { try { s = await GH.raw(`data/intraday/${safeT(t)}.json`); } catch (e) { s = null; } }
+  }
+  return (D.intra[t] = s);
+}
+function metaOf(t) { return D.meta[t] || {}; }
+function nameOf(t) { if (t && t.startsWith('@')) { const m = modelByRef(t); return m ? 'Model: ' + m.name : 'Unknown model'; } const m = metaOf(t); return m.name || m.short || (t === 'CASH' ? 'Cash' : ''); }
+function typeOf(t) { if (t.startsWith('@')) return 'MODEL'; const m = metaOf(t); if (t.startsWith('^')) return 'INDEX'; return m.type || (/^[A-Z]{4}X$/.test(t) ? 'MUTUALFUND' : 'ETF'); }
+
+/* Quotes: Finnhub (real-time, free key) -> delayed board from intraday job -> last close */
+const Q = {
+  queue: [], busy: false, last: {},
+  async board() {
+    if (D.mode === 'demo') return null;
+    if (D.qboard && Date.now() - D.qboard._at < 60000) return D.qboard;
+    try { D.qboard = await getJSON('data/quotes.json'); D.qboard._at = Date.now(); } catch (e) { D.qboard = { q: {}, _at: Date.now() }; }
+    return D.qboard;
+  },
+  async get(t) {
+    t = t.toUpperCase();
+    const c = D.quotes[t];
+    if (c && Date.now() - c._at < 20000) return c;
+    let q = null;
+    const s = await prices(t);
+    const lastC = s ? s.c[s.c.length - 1] : null, prevC = s ? s.c[s.c.length - 2] : null;
+    if (D.mode === 'demo') {
+      const j = (this.last[t] ?? 0) + (Math.random() - 0.5) * 0.0012; this.last[t] = Math.max(-0.01, Math.min(0.01, j));
+      q = s ? { p: lastC * (1 + this.last[t]), pc: prevC, src: 'demo', ts: Date.now() / 1000 } : null;
+    } else {
+      const key = WS.settings.finnhub;
+      const tp = typeOf(t);
+      if (FMPX.on()) { await FMPX.loadFut(); q = await FMPX.quote(t); if (q && tp === 'MUTUALFUND') q.src = 'NAV (FMP)'; }
+      if (!q && key && tp !== 'MUTUALFUND' && tp !== 'INDEX') q = await this.finnhub(t, key);
+      if (!q) {
+        const b = await this.board(); const bq = b && b.q && b.q[t];
+        if (bq) {
+          // A board quote from an earlier session is still the latest price; compare to its own prior close
+          q = { p: bq.p, pc: bq.pc, src: '15-min delayed', ts: bq.ts };
+        }
+      }
+      if (!q && s) q = { p: lastC, pc: prevC, src: tp === 'MUTUALFUND' ? 'NAV (end of day)' : 'last close', ts: Date.parse(s.d[s.d.length - 1]) / 1000 };
+    }
+    // Outside the regular session, show the exchange's OFFICIAL close (the daily bar: what the issuer and the chart show),
+    // not the last trade — for thinly traded funds the last print can differ from the official close by several cents.
+    if (q && s && s.d.length > 1 && D.mode === 'live' && !marketOpen() && ['EQUITY', 'ETF', 'MUTUALFUND', 'INDEX'].includes(typeOf(t))) {
+      const qd = q.ts ? new Date(q.ts * 1000).toLocaleDateString('en-CA', { timeZone: 'America/New_York' }) : null;
+      if (!qd || s.d[s.d.length - 1] >= qd) q = { ...q, p: lastC, pc: prevC, last: q.p, src: 'official close', ts: Date.parse(s.d[s.d.length - 1] + 'T21:00:00Z') / 1000 };
+    }
+    if (q && D.mode === 'live') {
+      let e = null;
+      if (FMPX.on() && ['EQUITY', 'ETF'].includes(typeOf(t))) e = await FMPX.ext(t);
+      if (!e) { const b = await this.board(); e = b && b.q && b.q[t] && b.q[t].ext; }
+      if (e) q.ext = e;
+    }
+    if (q) { q._at = Date.now(); q.chg = q.p - q.pc; q.pct = q.pc ? q.p / q.pc - 1 : null; if (q.ext) { q.ext.chg = q.ext.p - q.p; q.ext.pct = q.ext.p / q.p - 1; } D.quotes[t] = q; }
+    return q;
+  },
+  finnhub(t, key) {
+    return new Promise(res => {
+      this.queue.push({ t, key, res });
+      this.pump();
+    });
+  },
+  async pump() {
+    if (this.busy) return; this.busy = true;
+    while (this.queue.length) {
+      const { t, key, res } = this.queue.shift();
+      try {
+        const r = await fetch(`https://finnhub.io/api/v1/quote?symbol=${encodeURIComponent(t)}&token=${encodeURIComponent(key)}`);
+        const j = await r.json();
+        res(j && j.c ? { p: j.c, pc: j.pc, src: 'real-time', ts: j.t } : null);
+      } catch (e) { res(null); }
+      await new Promise(r => setTimeout(r, 1100)); // stay under 60/min
+    }
+    this.busy = false;
+  }
+};
+
+async function holdingsOf(t) {
+  t = t.toUpperCase();
+  if (t in D.hold) return D.hold[t];
+  let h = null;
+  if (D.mode === 'demo') h = Demo.holdings(t);
+  else {
+    try { h = await getJSON(`data/holdings/${safeT(t)}/latest.json`); } catch (e) { h = null; }
+    if (!h && typeof FMPX !== 'undefined' && FMPX.on()) {   // a fund the robot doesn't track: full holdings live from FMP
+      const rows = await FMPX.get('etf/holdings', { symbol: t }, 3600e3);
+      if (Array.isArray(rows) && rows.length) h = { etf: t, asOf: (rows[0].updatedAt || '').slice(0, 10), source: 'FMP (live)', complete: true, n: rows.length, holdings: rows.map(r => ({ tk: r.asset || '', k: r.asset || r.name, nm: r.name || r.asset, w: +r.weightPercentage || 0, sh: r.sharesNumber, mv: r.marketValue, id: r.securityCusip })).sort((a, b) => b.w - a.w) };
+    }
+    if (!h) { const m = metaOf(t); if (m.top && m.top.length) h = { etf: t, asOf: m.last, source: 'top10 (Yahoo)', complete: false, n: m.top.length, holdings: m.top.map(x => ({ ...x, k: x.tk })) }; }
+  }
+  return (D.hold[t] = h);
+}
+async function changesOf(t) {
+  t = t.toUpperCase();
+  if (t in D.chg) return D.chg[t];
+  let c = null;
+  if (D.mode === 'demo') c = Demo.changes(t);
+  else { try { c = await getJSON(`data/holdings/${safeT(t)}/changes.json`); } catch (e) { c = null; } }
+  return (D.chg[t] = c);
+}
+async function changeFeed() {
+  if (D.feed) return D.feed;
+  if (D.mode === 'demo') D.feed = Demo.feed();
+  else { try { D.feed = await getJSON('data/holdings_changes.json'); } catch (e) { D.feed = { ev: [] }; } }
+  return D.feed;
+}
+async function yields() {
+  if (D.yields !== null) return D.yields;
+  if (D.mode === 'demo') D.yields = Demo.yields();
+  else { try { D.yields = await getJSON('data/macro/yields.json'); } catch (e) { D.yields = false; } }
+  return D.yields;
+}
+/* ---------- Treasury futures -> implied yield ----------
+   A futures price move converts to a yield move through its duration. The ratio (bp of yield per 1% of futures price)
+   is calibrated by regression of daily changes over the last ~120 sessions where both series exist (ZN, ZB);
+   otherwise a typical cheapest-to-deliver duration is used. Fed funds futures (ZQ) price as 100 − the implied rate. */
+const RATE_FUT = { 'ZT=F': { ten: '2Y', D: 1.9, lab: '2-yr yield' }, 'ZTUSD': 'ZT=F', 'ZF=F': { ten: '5Y', D: 4.1, lab: '5-yr yield' }, 'ZFUSD': 'ZF=F',
+  'ZN=F': { ten: '10Y', D: 6.5, lab: '10-yr yield' }, 'ZNUSD': 'ZN=F', 'ZB=F': { ten: '30Y', D: 11.5, lab: '30-yr yield' }, 'ZBUSD': 'ZB=F',
+  'ZQ=F': { fed: true, lab: 'implied fed funds rate' }, 'ZQUSD': 'ZQ=F' };
+const FY = { yc: null, beta: {}, ready: false };
+function rateFutKey(sym) { const r = RATE_FUT[sym]; return typeof r === 'string' ? r : r ? sym : null; }
+async function futYieldPrep() {
+  if (FY.ready) return FY;
+  FY.yc = await yields().catch(() => null) || null;
+  for (const k of ['ZT=F', 'ZF=F', 'ZN=F', 'ZB=F']) {
+    const R = RATE_FUT[k]; FY.beta[k] = { b: -100 / R.D, src: 'duration' };
+    try {
+      const s = await prices(k).catch(() => null);
+      if (!s || !FY.yc || !FY.yc.s[R.ten]) continue;
+      const yi = Object.fromEntries(FY.yc.d.map((d, i) => [d, FY.yc.s[R.ten][i]]));
+      const pts = []; let prev = null;
+      for (let i = 0; i < s.d.length; i++) { const y = yi[s.d[i]]; if (!isNum(y) || !s.c[i]) { prev = null; continue; } if (prev) pts.push([(s.c[i] / prev.c - 1) * 100, (y - prev.y) * 100]); prev = { c: s.c[i], y }; }
+      const P = pts.slice(-120); if (P.length < 40) continue;
+      const mx = P.reduce((a, p) => a + p[0], 0) / P.length, my = P.reduce((a, p) => a + p[1], 0) / P.length;
+      const cov = P.reduce((a, p) => a + (p[0] - mx) * (p[1] - my), 0), vr = P.reduce((a, p) => a + (p[0] - mx) ** 2, 0);
+      const b = vr ? cov / vr : null;
+      if (isNum(b) && b < -2 && b > -60) FY.beta[k] = { b, src: 'calibrated', n: P.length };
+    } catch (e) { }
+  }
+  FY.ready = true; return FY;
+}
+/* sync once futYieldPrep() has run: {lab, y (%), bp (today's implied move), asOf, method} or null */
+/* CME session a futures timestamp belongs to: trading after 6 pm ET counts toward the next weekday */
+function futSession(ts) {
+  if (!isNum(ts)) return null;
+  const et = new Date(new Date(ts * 1000).toLocaleString('en-US', { timeZone: 'America/New_York' }));
+  if (et.getHours() >= 18) et.setDate(et.getDate() + 1);
+  while (et.getDay() === 0 || et.getDay() === 6) et.setDate(et.getDate() + 1);
+  return `${et.getFullYear()}-${String(et.getMonth() + 1).padStart(2, '0')}-${String(et.getDate()).padStart(2, '0')}`;   // local getters: no UTC shift
+}
+function futYield(sym, p, pc, ts) {
+  const k = rateFutKey(sym); if (!k || !isNum(p)) return null;
+  const R = RATE_FUT[k];
+  if (R.fed) return { lab: R.lab, y: 100 - p, bp: isNum(pc) ? -(p - pc) * 100 : null, method: '100 − price' };
+  const yc = FY.yc; if (!yc || !yc.s[R.ten]) return null;
+  const ys = yc.s[R.ten], n = ys.length; let i = n - 1; while (i > 0 && !isNum(ys[i])) i--;
+  const be = FY.beta[k] || { b: -100 / R.D, src: 'duration' };
+  const sess = futSession(ts);
+  // quote from a session the Treasury close already covers -> show the actual close and its real daily change
+  if (sess && sess <= yc.d[i]) { let j = i - 1; while (j > 0 && !isNum(ys[j])) j--; return { lab: R.lab, y: ys[i], base: ys[i], asOf: yc.d[i], bp: j >= 0 ? (ys[i] - ys[j]) * 100 : null, closed: true }; }
+  const bp = isNum(pc) && pc ? be.b * (p / pc - 1) * 100 : null;
+  return { lab: R.lab, y: ys[i] + (bp || 0) / 100, base: ys[i], asOf: yc.d[i], bp, method: be.src === 'calibrated' ? `calibrated on ${be.n} days: ${Math.abs(be.b).toFixed(1)} bp per 1% price` : `duration ≈ ${R.D}` };
+}
+function futYieldHTML(r, short = false) {
+  if (!r) return '';
+  const bp = isNum(r.bp) ? `<span class="${cls(r.bp)}">${r.bp > 0 ? '+' : ''}${r.bp.toFixed(1)} bp</span>` : '';
+  if (r.closed) return short ? `<span class="tiny"><b>${r.y.toFixed(2)}%</b> ${bp}</span>` : `<b>${r.y.toFixed(2)}%</b> ${esc(r.lab)} ${bp ? `· ${bp} on the day` : ''} <span class="muted tiny">(Treasury close ${esc(r.asOf)})</span>`;
+  return short ? `<span class="tiny">≈ <b>${r.y.toFixed(2)}%</b> ${bp}</span>` : `≈ <b>${r.y.toFixed(2)}%</b> ${esc(r.lab)} ${bp ? `· ${bp} today` : ''} <span class="muted tiny">(implied from futures; close ${r.base.toFixed(2)}% on ${esc(r.asOf)})</span>`;
+}
+
+function trackedFunds() {
+  const set = new Set([...Object.keys(D.hindex || {}), ...WS.holdingsTrack]);
+  return [...set];
+}
+
+/* ---------- On-demand loading of tickers the data set doesn't have yet ----------
+   1) Finnhub (browser key) fills in the name + live price instantly.
+   2) The app asks GitHub to run the on-demand job (repository_dispatch), which pulls
+      25 years of history, fund data and intraday bars for just that ticker (~1 min).
+   3) The app polls the job's status file through the GitHub API and redraws when ready. */
+const OD = {
+  known: {}, jobs: {}, listeners: new Set(),
+  have(t) { return t === 'CASH' || t.startsWith('@') || D.mode !== 'live' || D.universe.has(t) || this.known[t]; },
+  async profile(t) {
+    if (D.meta[t] && D.meta[t].name) return;
+    if (FMPX.on()) { const p = await FMPX.profile(t); if (p) { D.meta[t] = Object.assign(p, D.meta[t] || {}); return; } }
+    const key = WS.settings.finnhub; if (!key) return;
+    try {
+      const j = await (await fetch(`https://finnhub.io/api/v1/stock/profile2?symbol=${encodeURIComponent(t)}&token=${encodeURIComponent(key)}`)).json();
+      if (j && j.name) D.meta[t] = Object.assign({ name: j.name, sector: j.finnhubIndustry, mcap: j.marketCapitalization ? j.marketCapitalization * 1e6 : undefined, exch: j.exchange }, D.meta[t] || {});
+    } catch (e) { }
+  },
+  async search(q) {
+    if (FMPX.on()) { const r = await FMPX.search(q); if (r.length) return r; }
+    const key = WS.settings.finnhub; if (!key || q.length < 2) return [];
+    try { const j = await (await fetch(`https://finnhub.io/api/v1/search?q=${encodeURIComponent(q)}&exchange=US&token=${encodeURIComponent(key)}`)).json(); return (j.result || []).filter(x => !x.symbol.includes('.') || /\.[AB]$/.test(x.symbol)).slice(0, 8).map(x => ({ t: x.symbol, nm: x.description })); } catch (e) { return []; }
+  },
+  async status(t) { try { return await GH.raw(`data/ondemand/${safeT(t)}.json`); } catch (e) { return null; } },
+  adopt(t, st) {
+    this.known[t] = true; D.universe.add(t);
+    if (st && st.meta) D.meta[t] = Object.assign({}, D.meta[t] || {}, st.meta);
+    delete D.cache[t]; delete D.intra[t]; delete STATS[t];
+  },
+  /* returns a promise resolving to {ok, msg}; onStep(text) reports progress */
+  ensure(list, onStep = () => { }) {
+    list = [...new Set(list.map(t => t.toUpperCase()))].filter(t => !this.have(t));
+    if (!list.length) return Promise.resolve({ ok: true });
+    const key = list.join(',');
+    if (this.jobs[key]) return this.jobs[key];
+    return (this.jobs[key] = (async () => {
+      // loaded earlier and already on the website? (daily list not refreshed yet)
+      for (const t of list) { try { const st = await getJSON(`data/ondemand/${safeT(t)}.json`); if (st && st.ok) this.adopt(t, st); } catch (e) { } }
+      list = list.filter(t => !this.have(t));
+      if (!list.length) return { ok: true };
+      await Promise.all(list.map(t => this.profile(t)));
+      if (!GH.ok()) return { ok: false, msg: 'nogh' };
+      // already loaded by an earlier request?
+      const pre = await Promise.all(list.map(t => this.status(t)));
+      const todo = list.filter((t, i) => { const st = pre[i]; if (st && st.ok) { this.adopt(t, st); return false; } return true; });
+      if (!todo.length) return { ok: true };
+      onStep(`Requesting ${todo.join(', ')} from the data robot…`);
+      try { await GH.dispatch(todo); } catch (e) { return { ok: false, msg: e.message }; }
+      const t0 = Date.now(), started = new Date(t0 - 5000).toISOString();
+      const left = new Set(todo); const bad = [];
+      while (left.size && Date.now() - t0 < 240000) {
+        await new Promise(r => setTimeout(r, 6000));
+        const secs = Math.round((Date.now() - t0) / 1000);
+        onStep(`Pulling 25 years of history for ${[...left].join(', ')}… ${secs}s (usually about a minute)`);
+        for (const t of [...left]) {
+          const st = await this.status(t);
+          if (st && st.at >= started.slice(0, 19)) { left.delete(t); if (st.ok) this.adopt(t, st); else bad.push(st.msg || t); }
+        }
+      }
+      delete this.jobs[key];
+      if (left.size) return { ok: false, msg: `Still waiting on ${[...left].join(', ')} — check the repo's Actions tab.` };
+      return bad.length ? { ok: false, msg: bad.join(' ') } : { ok: true };
+    })());
+  }
+};
+
+/* ---------- JS port of scripts/holdings_diff.py (used for demo + checks) ---------- */
+function diffHoldings(prev, cur, wpp = 0.10, shp = 1.0) {
+  if (!prev || !cur) return { ev: [], flow: null };
+  const idx = s => Object.fromEntries((s.holdings || []).map(h => [h.k, h]));
+  const p = idx(prev), c = idx(cur), complete = prev.complete && cur.complete;
+  const both = Object.keys(c).filter(k => k in p);
+  const ratios = both.map(k => [p[k].sh, c[k].sh]).filter(([a, b]) => a > 0 && b > 0).map(([a, b]) => b / a - 1).sort((a, b) => a - b);
+  const haveSh = ratios.length >= Math.max(3, 0.5 * (both.length || 1));
+  const median = a => a.length % 2 ? a[(a.length - 1) / 2] : (a[a.length / 2 - 1] + a[a.length / 2]) / 2;
+  const flow = haveSh ? median(ratios) : null;
+  const ev = [];
+  const base = (k, hp, hc, type) => { const h = hc || hp; const w0 = hp ? hp.w || 0 : 0, w1 = hc ? hc.w || 0 : 0; return { type, k, tk: h.tk, nm: h.nm, sec: h.sec, w0, w1, dw: w1 - w0 }; };
+  Object.keys(c).filter(k => !(k in p)).forEach(k => ev.push(base(k, null, c[k], complete ? 'NEW' : 'ENTER_TOP')));
+  Object.keys(p).filter(k => !(k in c)).forEach(k => ev.push(base(k, p[k], null, complete ? 'EXIT' : 'LEAVE_TOP')));
+  both.forEach(k => {
+    const hp = p[k], hc = c[k], dw = (hc.w || 0) - (hp.w || 0);
+    if (haveSh && hp.sh > 0 && hc.sh > 0) {
+      const raw = hc.sh / hp.sh - 1, rel = (1 + raw) / (1 + flow) - 1;
+      let e;
+      if (rel * 100 >= shp) e = base(k, hp, hc, 'ADD'); else if (rel * 100 <= -shp) e = base(k, hp, hc, 'TRIM'); else if (Math.abs(dw) >= wpp) e = base(k, hp, hc, 'DRIFT'); else return;
+      Object.assign(e, { sh0: hp.sh, sh1: hc.sh, shChg: raw * 100, relChg: rel * 100 }); ev.push(e);
+    } else if (Math.abs(dw) >= wpp) ev.push(base(k, hp, hc, 'WEIGHT'));
+  });
+  const order = { NEW: 0, EXIT: 1, ADD: 2, TRIM: 3, ENTER_TOP: 4, LEAVE_TOP: 5, WEIGHT: 6, DRIFT: 7 };
+  ev.sort((a, b) => order[a.type] - order[b.type] || Math.abs(b.dw) - Math.abs(a.dw));
+  return { ev, flow: flow === null ? null : flow * 100 };
+}
+const CHG_LABEL = { NEW: 'New buy', EXIT: 'Sold out', ADD: 'Added', TRIM: 'Trimmed', DRIFT: 'Drift', ENTER_TOP: 'Entered top', LEAVE_TOP: 'Left top', WEIGHT: 'Weight Δ' };
+
+/* ---------- Demo data (synthetic, clearly labeled) ---------- */
+const Demo = (() => {
+  const hash = s => { let h = 2166136261; for (const c of s) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619); } return h >>> 0; };
+  const rng = seed => () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+  const gauss = r => { let u = 0, v = 0; while (!u) u = r(); while (!v) v = r(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v); };
+  const NAMES = {
+    SPY: 'SPDR S&P 500 ETF Trust', VOO: 'Vanguard S&P 500 ETF', VTI: 'Vanguard Total Stock Market ETF', QQQ: 'Invesco QQQ Trust', IWM: 'iShares Russell 2000 ETF', DIA: 'SPDR Dow Jones Industrial Average ETF', VXUS: 'Vanguard Total International Stock ETF', EFA: 'iShares MSCI EAFE ETF', EEM: 'iShares MSCI Emerging Markets ETF', AGG: 'iShares Core U.S. Aggregate Bond ETF', BND: 'Vanguard Total Bond Market ETF', TLT: 'iShares 20+ Year Treasury Bond ETF', IEF: 'iShares 7-10 Year Treasury Bond ETF', SHY: 'iShares 1-3 Year Treasury Bond ETF', HYG: 'iShares iBoxx $ High Yield Corp Bond ETF', LQD: 'iShares iBoxx $ Inv Grade Corp Bond ETF', GLD: 'SPDR Gold Shares', SLV: 'iShares Silver Trust', USO: 'United States Oil Fund', UUP: 'Invesco DB US Dollar Index Bullish', '^VIX': 'CBOE Volatility Index', '^TNX': '10-Year Treasury Yield (x10)', '^IRX': '13-Week T-Bill Yield',
+    XLK: 'Technology Select Sector SPDR', XLF: 'Financial Select Sector SPDR', XLV: 'Health Care Select Sector SPDR', XLY: 'Consumer Discretionary Select Sector SPDR', XLP: 'Consumer Staples Select Sector SPDR', XLE: 'Energy Select Sector SPDR', XLI: 'Industrial Select Sector SPDR', XLB: 'Materials Select Sector SPDR', XLU: 'Utilities Select Sector SPDR', XLRE: 'Real Estate Select Sector SPDR', XLC: 'Communication Services Select Sector SPDR',
+    SCHG: 'Schwab U.S. Large-Cap Growth ETF', ILCG: 'iShares Morningstar Growth ETF', WINN: 'Harbor Long-Term Growers ETF', SCHV: 'Schwab U.S. Large-Cap Value ETF', DGRO: 'iShares Core Dividend Growth ETF', FVAL: 'Fidelity Value Factor ETF', SCHD: 'Schwab U.S. Dividend Equity ETF', FAGCX: 'Fidelity Advisor Growth Opportunities (MF)', IEMG: 'iShares Core MSCI Emerging Markets ETF', VEA: 'Vanguard FTSE Developed Markets ETF', BIV: 'Vanguard Intermediate-Term Bond ETF', FNDF: 'Schwab Fundamental Intl Equity ETF', FBND: 'Fidelity Total Bond ETF', DYNF: 'iShares U.S. Equity Factor Rotation Active ETF', RSP: 'Invesco S&P 500 Equal Weight ETF'
+  };
+  const STOCKS = [['NVDA', 'Technology'], ['AAPL', 'Technology'], ['MSFT', 'Technology'], ['AMZN', 'Consumer Disc.'], ['GOOGL', 'Communication'], ['META', 'Communication'], ['AVGO', 'Technology'], ['TSLA', 'Consumer Disc.'], ['BRK.B', 'Financials'], ['JPM', 'Financials'], ['LLY', 'Health Care'], ['V', 'Financials'], ['ORCL', 'Technology'], ['MA', 'Financials'], ['XOM', 'Energy'], ['NFLX', 'Communication'], ['COST', 'Consumer Staples'], ['WMT', 'Consumer Staples'], ['UNH', 'Health Care'], ['HD', 'Consumer Disc.'], ['PG', 'Consumer Staples'], ['JNJ', 'Health Care'], ['ABBV', 'Health Care'], ['BAC', 'Financials'], ['AMD', 'Technology'], ['CRM', 'Technology'], ['KO', 'Consumer Staples'], ['CVX', 'Energy'], ['MRK', 'Health Care'], ['CSCO', 'Technology'], ['PEP', 'Consumer Staples'], ['ADBE', 'Technology'], ['LIN', 'Materials'], ['TMO', 'Health Care'], ['ACN', 'Technology'], ['MCD', 'Consumer Disc.'], ['WFC', 'Financials'], ['ABT', 'Health Care'], ['GE', 'Industrials'], ['IBM', 'Technology'], ['CAT', 'Industrials'], ['INTU', 'Technology'], ['DIS', 'Communication'], ['QCOM', 'Technology'], ['TXN', 'Technology'], ['VZ', 'Communication'], ['GS', 'Financials'], ['AMGN', 'Health Care'], ['RTX', 'Industrials'], ['NEE', 'Utilities'], ['UNP', 'Industrials'], ['HON', 'Industrials'], ['SPGI', 'Financials'], ['LOW', 'Consumer Disc.'], ['BLK', 'Financials'], ['PLD', 'Real Estate'], ['AMT', 'Real Estate'], ['DUK', 'Utilities'], ['SO', 'Utilities'], ['SHW', 'Materials'], ['DE', 'Industrials'], ['COP', 'Energy'], ['SBUX', 'Consumer Disc.'], ['NKE', 'Consumer Disc.'], ['EQIX', 'Real Estate'], ['FCX', 'Materials'], ['EOG', 'Energy'], ['CMCSA', 'Communication'], ['PFE', 'Health Care'], ['MDLZ', 'Consumer Staples']];
+  const SECTOR = Object.fromEntries(STOCKS);
+  const P = {};
+  const prof = (list, o) => list.split(' ').forEach(t => P[t] = o);
+  prof('QQQ SCHG ILCG WINN FAGCX XLK XLC XLY', { mu: .13, vol: .24, beta: 1.2 });
+  prof('SPY VOO VTI DIA DYNF RSP SCHV DGRO FVAL SCHD XLF XLV XLI XLB XLP XLU XLRE', { mu: .09, vol: .17, beta: 1 });
+  prof('IWM', { mu: .08, vol: .23, beta: 1.15 }); prof('XLE', { mu: .06, vol: .28, beta: 1 });
+  prof('VXUS EFA VEA FNDF', { mu: .06, vol: .17, beta: .85 }); prof('EEM IEMG', { mu: .05, vol: .22, beta: .9 });
+  prof('AGG BND BIV FBND IEF', { mu: .03, vol: .055, beta: -.04 }); prof('TLT', { mu: .03, vol: .14, beta: -.15 }); prof('SHY', { mu: .025, vol: .015, beta: -.01 });
+  prof('HYG', { mu: .05, vol: .08, beta: .35 }); prof('LQD', { mu: .04, vol: .08, beta: .1 });
+  prof('GLD', { mu: .07, vol: .15, beta: .05 }); prof('SLV', { mu: .05, vol: .27, beta: .2 }); prof('USO', { mu: 0, vol: .35, beta: .4 }); prof('UUP', { mu: .01, vol: .07, beta: -.1 });
+  let DATES = [], MKT = [];
+  const cache = {};
+  function init() {
+    const end = new Date(); end.setHours(12, 0, 0, 0);
+    while (end.getDay() === 0 || end.getDay() === 6) end.setDate(end.getDate() - 1);
+    const d = new Date('2006-01-03T12:00:00');
+    while (d <= end) { if (d.getDay() > 0 && d.getDay() < 6) DATES.push(ymd(d)); d.setDate(d.getDate() + 1); }
+    const r = rng(42); MKT = DATES.map(() => 0.0003 + gauss(r) * 0.0108);
+    for (const [t, s] of STOCKS) { NAMES[t] = NAMES[t] || t + ' (demo stock)'; }
+    Object.keys(NAMES).forEach(t => D.universe.add(t));
+    for (const t of D.universe) {
+      const ty = t.startsWith('^') ? 'INDEX' : SECTOR[t] ? 'EQUITY' : t === 'FAGCX' ? 'MUTUALFUND' : 'ETF';
+      const h = hash(t);
+      D.meta[t] = { name: NAMES[t], type: ty, family: t.startsWith('SCH') ? 'Schwab' : t.startsWith('X') || t === 'SPY' || t === 'DIA' || t === 'GLD' ? 'State Street' : /^(QQQ|RSP|UUP)$/.test(t) ? 'Invesco' : /^(V|B)/.test(t) ? 'Vanguard' : 'iShares', erPct: ty === 'ETF' || ty === 'MUTUALFUND' ? (ty === 'MUTUALFUND' ? 0.78 : +(0.03 + (h % 50) / 100).toFixed(2)) : null, aum: ty === 'ETF' ? 1e9 * (5 + h % 400) : null, sector: SECTOR[t] || null, src: 'demo', category: P[t] && P[t].vol < .06 ? 'Intermediate Core Bond' : P[t] && P[t].mu > .1 ? 'Large Growth' : ty === 'ETF' ? 'Large Blend' : null };
+    }
+    D.hindex = {}; HOLD_FUNDS.forEach(t => D.hindex[t] = { asOf: DATES[DATES.length - 1], source: 'demo', complete: t !== 'FAGCX' });
+  }
+  function prices(t) {
+    if (cache[t]) return cache[t];
+    if (!DATES.length) init();
+    const h = hash(t), r = rng(h);
+    const pr = P[t] || (SECTOR[t] ? { mu: .08 + (h % 9) / 100, vol: .22 + (h % 15) / 100, beta: .8 + (h % 7) / 10 } : { mu: .07, vol: .2, beta: 1 });
+    const start = t === 'WINN' ? 3900 : t === 'DYNF' ? 3600 : t === 'ILCG' ? 400 : 0;  // a few late inceptions to exercise common-start logic
+    const d = [], o = [], hi = [], lo = [], c = [], v = [];
+    let px = 20 + (h % 380);
+    if (t === '^VIX') px = 18; if (t === '^TNX') px = 4.2; if (t === '^IRX') px = 3.0;
+    const sm = 0.0108, idio = Math.sqrt(Math.max(pr.vol * pr.vol / 252 - pr.beta * pr.beta * sm * sm, 0.000004));
+    for (let i = start; i < DATES.length; i++) {
+      let ret;
+      if (t === '^VIX') { const nxt = px + 0.04 * (18 - px) - MKT[i] * 60 + gauss(r) * 0.9; ret = Math.max(9, nxt) / px - 1; }
+      else if (t === '^TNX' || t === '^IRX') { const tgt = t === '^TNX' ? 3.6 : 2.6; const nxt = Math.max(0.05, px + 0.002 * (tgt - px) + gauss(r) * 0.04); ret = nxt / px - 1; }
+      else ret = (pr.mu - pr.beta * 0.075) / 252 + pr.beta * MKT[i] + idio * gauss(r);
+      const prev = px; px = px * (1 + ret);
+      const rangeP = Math.abs(gauss(r)) * pr.vol / Math.sqrt(252) * 0.8 + 0.002;
+      const op = prev * (1 + gauss(r) * pr.vol / Math.sqrt(252) * 0.25);
+      d.push(DATES[i]); o.push(+op.toFixed(4)); c.push(+px.toFixed(4));
+      hi.push(+(Math.max(op, px) * (1 + rangeP / 2)).toFixed(4)); lo.push(+(Math.min(op, px) * (1 - rangeP / 2)).toFixed(4));
+      v.push(t.startsWith('^') ? 0 : Math.round(Math.exp(15 + (h % 4) + gauss(r) * 0.35 + Math.abs(ret) * 25)));
+    }
+    return (cache[t] = { t, d, o, h: hi, l: lo, c, ac: c.slice(), v, src: 'demo' });
+  }
+  function intraday(t) {
+    const s = prices(t); if (!s) return null; const r = rng(hash(t) + 7); const n = s.c.length;
+    const ts = [], o = [], hi = [], lo = [], c = [], v = [];
+    for (let k = 5; k >= 1; k--) {
+      const day = s.d[n - k]; const c0 = s.c[n - k - 1], c1 = s.c[n - k];
+      const base = Date.parse(day + 'T14:30:00Z') / 1000; let px = c0; const steps = 78;
+      for (let j = 0; j < steps; j++) {
+        const target = c0 + (c1 - c0) * (j + 1) / steps; const nxt = j === steps - 1 ? c1 : target + (px - target) * 0.85 + gauss(r) * c0 * 0.0009;
+        ts.push(base + j * 300); o.push(px); c.push(nxt); hi.push(Math.max(px, nxt) * (1 + Math.abs(gauss(r)) * 0.0004)); lo.push(Math.min(px, nxt) * (1 - Math.abs(gauss(r)) * 0.0004)); v.push(Math.round(s.v[n - k] / steps * (0.5 + r() * (j < 6 || j > 70 ? 3 : 1))));
+        px = nxt;
+      }
+    }
+    return { t, ts, o, h: hi, l: lo, c, v };
+  }
+  const HOLD_FUNDS = ['SPY', 'QQQ', 'XLK', 'XLF', 'VOO', 'SCHG', 'ILCG', 'WINN', 'SCHV', 'DGRO', 'FVAL', 'SCHD', 'DYNF', 'RSP', 'VTI', 'FAGCX'];
+  const STYLE = {
+    growth: { 'Technology': 2.2, 'Communication': 1.6, 'Consumer Disc.': 1.4, 'Health Care': .7, 'Financials': .6, 'Industrials': .5, 'Consumer Staples': .2, 'Energy': .1, 'Utilities': .05, 'Real Estate': .2, 'Materials': .2 },
+    value: { 'Technology': .35, 'Communication': .5, 'Consumer Disc.': .6, 'Health Care': 1.6, 'Financials': 1.8, 'Industrials': 1.4, 'Consumer Staples': 1.7, 'Energy': 1.8, 'Utilities': 1.5, 'Real Estate': 1.2, 'Materials': 1.3 },
+    blend: {}
+  };
+  const fundStyle = t => /QQQ|SCHG|ILCG|WINN|FAGCX|XLK/.test(t) ? 'growth' : /SCHV|DGRO|FVAL|SCHD/.test(t) ? 'value' : 'blend';
+  const hcache = {};
+  function history(t) {
+    if (hcache[t]) return hcache[t];
+    if (!HOLD_FUNDS.includes(t)) return null;
+    const r = rng(hash(t) + 99), st = STYLE[fundStyle(t)];
+    const sectorOnly = t === 'XLK' ? 'Technology' : t === 'XLF' ? 'Financials' : null;
+    let pool = STOCKS.filter(([s, sec]) => !sectorOnly || sec === sectorOnly);
+    const nHold = sectorOnly ? pool.length : t === 'FAGCX' ? 10 : fundStyle(t) === 'blend' ? 55 : 38;
+    const scored = pool.map(([s, sec], i) => ({ s, sec, sc: (1 / (i + 3)) * (st[sec] || 1) * (t === 'RSP' ? 0 : 1) + (t === 'RSP' ? 1 : 0) * (0.9 + r() * 0.2) * 0.02 + r() * 0.004 }));
+    scored.sort((a, b) => b.sc - a.sc);
+    let held = scored.slice(0, nHold), bench = scored.slice(nHold);
+    const NAV = 1e9 * (20 + hash(t) % 300);
+    const nd = DATES.length; const days = DATES.slice(nd - 7);
+    const pxOf = (s, d) => { const ps = prices(s); const i = ps.d.lastIndexOf(d); return ps.c[i >= 0 ? i : ps.c.length - 1]; };
+    const tot = held.reduce((a, x) => a + x.sc, 0);
+    let sh = Object.fromEntries(held.map(x => [x.s, NAV * 0.99 * x.sc / tot / pxOf(x.s, days[0])]));
+    const snaps = [];
+    days.forEach((d, di) => {
+      if (di > 0) {
+        const flow = (r() - 0.45) * 0.03; Object.keys(sh).forEach(k => sh[k] *= 1 + flow);
+        if (r() < 0.75 && !sectorOnly) { const keys = Object.keys(sh); const k = keys[Math.floor(r() * keys.length)]; sh[k] *= 1 + (r() < 0.5 ? -1 : 1) * (0.04 + r() * 0.12); }
+        if (r() < 0.45 && bench.length && !sectorOnly && t !== 'FAGCX') { const add = bench.shift(); const v = NAV * (0.002 + r() * 0.006); sh[add.s] = v / pxOf(add.s, d); held.push(add); }
+        if (r() < 0.35 && !sectorOnly && t !== 'FAGCX') { const keys = Object.keys(sh).sort((a, b) => sh[a] * pxOf(a, d) - sh[b] * pxOf(b, d)); const gone = keys[0]; delete sh[gone]; held = held.filter(x => x.s !== gone); bench.push(scored.find(x => x.s === gone)); }
+      }
+      const mv = Object.fromEntries(Object.keys(sh).map(k => [k, sh[k] * pxOf(k, d)]));
+      const tmv = Object.values(mv).reduce((a, b) => a + b, 0) / 0.99;
+      const hs = Object.keys(sh).map(k => ({ k, tk: k, nm: NAMES[k] || k, w: mv[k] / tmv * 100, sh: Math.round(sh[k]), sec: SECTOR[k] })).sort((a, b) => b.w - a.w);
+      hs.push({ k: 'CASH_USD', tk: '', nm: 'Cash & equivalents', w: 1.0, sec: 'Cash' });
+      const complete = t !== 'FAGCX';
+      const shown = complete ? hs : hs.slice(0, 10).map(h => ({ ...h, sh: undefined }));
+      snaps.push({ etf: t, asOf: d, source: 'demo', complete, n: shown.length, holdings: shown });
+    });
+    return (hcache[t] = snaps);
+  }
+  function holdingsFn(t) { const h = history(t); return h ? h[h.length - 1] : null; }
+  function changes(t) {
+    const h = history(t); if (!h) return null;
+    const days = [];
+    for (let i = 1; i < h.length; i++) { const { ev, flow } = diffHoldings(h[i - 1], h[i]); days.push({ d: h[i].asOf, from: h[i - 1].asOf, flow, ev }); }
+    return { etf: t, days };
+  }
+  function feed() {
+    const ev = [];
+    HOLD_FUNDS.forEach(t => { const c = changes(t); c && c.days.forEach(d => d.ev.forEach(e => ev.push({ etf: t, d: d.d, flow: d.flow, ...e }))); });
+    ev.sort((a, b) => a.d < b.d ? 1 : a.d > b.d ? -1 : Math.abs(b.dw) - Math.abs(a.dw));
+    return { ev };
+  }
+  function yieldsFn() {
+    const tenors = ['1M', '3M', '6M', '1Y', '2Y', '3Y', '5Y', '7Y', '10Y', '20Y', '30Y'];
+    const base = [3.9, 3.85, 3.75, 3.6, 3.45, 3.45, 3.6, 3.8, 4.05, 4.55, 4.6];
+    const n = 520, d = DATES.slice(DATES.length - n), r = rng(5); const s = {};
+    tenors.forEach((t, i) => { let v = base[i] + 0.6; s[t] = d.map((_, j) => +(v += (base[i] - v) * 0.01 + gauss(r) * 0.025).toFixed(3)); });
+    return { tenors, d, s };
+  }
+  return { init, prices, intraday, holdings: holdingsFn, changes, feed, yields: yieldsFn, SECTOR };
+})();
+
+/* ---------- Indicators (computed on full history, then sliced) ---------- */
+const Ind = {
+  sma(a, n) { const o = new Array(a.length).fill(null); let s = 0; for (let i = 0; i < a.length; i++) { s += a[i]; if (i >= n) s -= a[i - n]; if (i >= n - 1) o[i] = s / n; } return o; },
+  ema(a, n) { const o = new Array(a.length).fill(null), k = 2 / (n + 1); let e = null; for (let i = 0; i < a.length; i++) { if (i === n - 1) { let s = 0; for (let j = 0; j < n; j++) s += a[j]; e = s / n; } else if (i >= n) e = a[i] * k + e * (1 - k); if (i >= n - 1) o[i] = e; } return o; },
+  boll(a, n = 20, k = 2) {
+    const m = Ind.sma(a, n), up = new Array(a.length).fill(null), lo = new Array(a.length).fill(null);
+    for (let i = n - 1; i < a.length; i++) { let s = 0; for (let j = i - n + 1; j <= i; j++) s += (a[j] - m[i]) ** 2; const sd = Math.sqrt(s / n); up[i] = m[i] + k * sd; lo[i] = m[i] - k * sd; }
+    return { mid: m, up, lo };
+  },
+  rsi(a, n = 14) {  // Wilder smoothing
+    const o = new Array(a.length).fill(null); if (a.length <= n) return o;
+    let g = 0, l = 0;
+    for (let i = 1; i <= n; i++) { const d = a[i] - a[i - 1]; if (d > 0) g += d; else l -= d; }
+    g /= n; l /= n; o[n] = l === 0 ? 100 : 100 - 100 / (1 + g / l);
+    for (let i = n + 1; i < a.length; i++) { const d = a[i] - a[i - 1]; g = (g * (n - 1) + Math.max(d, 0)) / n; l = (l * (n - 1) + Math.max(-d, 0)) / n; o[i] = l === 0 ? 100 : 100 - 100 / (1 + g / l); }
+    return o;
+  },
+  macd(a, f = 12, s = 26, sig = 9) {
+    const ef = Ind.ema(a, f), es = Ind.ema(a, s); const m = a.map((_, i) => ef[i] !== null && es[i] !== null ? ef[i] - es[i] : null);
+    const first = m.findIndex(v => v !== null); const sg = new Array(a.length).fill(null);
+    if (first >= 0) { const e = Ind.ema(m.slice(first), sig); e.forEach((v, i) => sg[first + i] = v); }
+    return { macd: m, signal: sg, hist: m.map((v, i) => v !== null && sg[i] !== null ? v - sg[i] : null) };
+  },
+};
+
+/* ---------- Quick per-ticker stats for tables ---------- */
+const STATS = {};
+function retFrom(s, nBack) { const a = s.ac, n = a.length; if (n <= nBack) return null; return a[n - 1] / a[n - 1 - nBack] - 1; }
+function retSince(s, dateStr) { const i = s.d.findIndex(d => d > dateStr); if (i <= 0) return null; return s.ac[s.ac.length - 1] / s.ac[i - 1] - 1; }
+function annRet(s, years) { const n = Math.round(252 * years); const r = retFrom(s, n); return r === null ? null : Math.pow(1 + r, 1 / years) - 1; }
+async function tickerStats(t) {
+  if (STATS[t]) return STATS[t];
+  const s = await prices(t); if (!s || s.c.length < 2) return (STATS[t] = null);
+  const n = s.c.length, y = new Date().getFullYear();
+  const s50 = Ind.sma(s.c, 50), s200 = Ind.sma(s.c, 200), rsi = Ind.rsi(s.c, 14);
+  const last = s.c[n - 1];
+  const yr = s.c.slice(-252);
+  return (STATS[t] = {
+    last, prev: s.c[n - 2], d1: s.ac[n - 1] / s.ac[n - 2] - 1, w1: retFrom(s, 5), m1: retFrom(s, 21), m3: retFrom(s, 63), m6: retFrom(s, 126),
+    ytd: retSince(s, `${y - 1}-12-31`), y1: retFrom(s, 252), y3: annRet(s, 3), y5: annRet(s, 5), y10: annRet(s, 10),
+    sma50: s50[n - 1], sma200: s200[n - 1], rsi: rsi[n - 1], hi52: Math.max(...yr), lo52: Math.min(...yr),
+    avgVol: s.v.slice(-63).reduce((a, b) => a + b, 0) / Math.min(63, n), first: s.d[0], lastDate: s.d[n - 1], spark: s.c.slice(-63)
+  });
+}
+function sparkSVG(a, w = 90, h = 26) {
+  if (!a || a.length < 2) return '';
+  const mn = Math.min(...a), mx = Math.max(...a), rg = mx - mn || 1;
+  const pts = a.map((v, i) => `${(i / (a.length - 1) * w).toFixed(1)},${(h - 2 - (v - mn) / rg * (h - 4)).toFixed(1)}`).join(' ');
+  const col = a[a.length - 1] >= a[0] ? 'var(--up)' : 'var(--down)';
+  return `<svg class="spark" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><polyline fill="none" stroke="${col}" stroke-width="1.4" points="${pts}"/></svg>`;
+}
+
+/* ---------- Portfolio engine ---------- */
+const PERIODS = [['5D', 5], ['MTD', 'mtd'], ['1M', 'm1'], ['QTD', 'qtd'], ['3M', 'm3'], ['6M', 'm6'], ['YTD', 'ytd'], ['1Y', 'y1'], ['3Y', 'y3'], ['5Y', 'y5'], ['10Y', 'y10'], ['20Y', 'y20'], ['Max', 'max']];
+const perVal = label => { const p = PERIODS.find(x => x[0] === label); return p ? p[1] : 'y1'; };
+const _shiftD = (ds, months) => { const [Y, M, D] = ds.split('-').map(Number); const mm = Y * 12 + (M - 1) - months, yy = Math.floor(mm / 12), m0 = mm - yy * 12; const last = new Date(Date.UTC(yy, m0 + 1, 0)).getUTCDate(); return `${yy}-${String(m0 + 1).padStart(2, '0')}-${String(Math.min(D, last)).padStart(2, '0')}`; };
+const _onOrBefore = (d, ds) => { let lo = 0, hi = d.length - 1, r = -1; while (lo <= hi) { const m = (lo + hi) >> 1; if (d[m] <= ds) { r = m; lo = m + 1; } else hi = m - 1; } return r; };
+/* first index (the anchoring prior close) of a period ending at index `end` (default: last date).
+   Calendar-based like Koyfin/Morningstar: 1Y = the close on/before the same date last year; MTD/QTD/YTD = prior period-end close.
+   'c:YYYY-MM-DD' = custom start. */
+function periodStart(dates, p, end) {
+  const n = dates.length, e = end ?? n - 1, last = dates[e]; if (p === 'max') return 0;
+  if (typeof p === 'number') return Math.max(0, e - p);
+  const before = ds => Math.max(0, _onOrBefore(dates, ds) === -1 ? 0 : (dates[_onOrBefore(dates, ds)] === ds ? _onOrBefore(dates, ds) - 1 : _onOrBefore(dates, ds)));
+  if (p === 'ytd') return Math.max(0, _onOrBefore(dates, (+last.slice(0, 4) - 1) + '-12-31'));
+  if (p === 'mtd') { const i = _onOrBefore(dates, last.slice(0, 8) + '01'); return Math.max(0, dates[i] === last.slice(0, 8) + '01' ? i - 1 : i); }
+  if (p === 'qtd') { const m = +last.slice(5, 7), q0 = `${last.slice(0, 4)}-${String(m - (m - 1) % 3).padStart(2, '0')}-01`; const i = _onOrBefore(dates, q0); return Math.max(0, dates[i] === q0 ? i - 1 : i); }
+  let mm = null; const k = /^([my])(\d+)$/.exec(p); if (k) mm = k[1] === 'm' ? +k[2] : +k[2] * 12;
+  if (mm !== null) return Math.max(0, _onOrBefore(dates, _shiftD(last, mm)));
+  if (typeof p === 'string' && p.startsWith('c:')) return Math.max(0, _onOrBefore(dates, p.slice(2)));
+  return 0;
+}
+/* is there enough history for the full period? */
+function periodFull(dates, p, end) { const e = end ?? dates.length - 1; if (p === 'max') return true; if (typeof p === 'number') return e - p >= 0; const k = /^([my])(\d+)$/.exec(p || ''); if (k) return dates[0] <= _shiftD(dates[e], k[1] === 'm' ? +k[2] : +k[2] * 12); if (p === 'ytd') return dates[0] <= (+dates[e].slice(0, 4) - 1) + '-12-31'; return true; }
+/* Aligns adjusted-close series on a common calendar, starting where every holding has a price.
+   proxies: {TICKER: PROXY} — before a holding's first trading day its returns come from the proxy
+   (the proxy's price path is rescaled so the two series join on the holding's first day). */
+async function alignSeries(tickers, proxies = {}) {
+  const ser = {}; const missing = []; const spliced = [];
+  for (const t of tickers) {
+    if (t === 'CASH') continue;
+    const s = await prices(t);
+    if (!s || !s.ac.length) { missing.push(t); continue; }
+    const p = proxies[t] && proxies[t] !== t ? await prices(proxies[t]) : null;
+    if (p && p.d[0] < s.d[0]) {
+      // join point: proxy's last price on/before the holding's first date
+      let j = -1; for (let k = 0; k < p.d.length && p.d[k] <= s.d[0]; k++) j = k;
+      if (j >= 0) {
+        const f = s.ac[0] / p.ac[j];
+        const d = [], ac = [];
+        for (let k = 0; k < j; k++) { d.push(p.d[k]); ac.push(p.ac[k] * f); }
+        ser[t] = { d: d.concat(s.d), ac: ac.concat(s.ac) };
+        spliced.push({ t, proxy: proxies[t], from: p.d[0], until: s.d[0] });
+        continue;
+      }
+    }
+    ser[t] = s;
+  }
+  const ts = Object.keys(ser);
+  if (!ts.length) return { dates: [], px: {}, missing, limiter: null, spliced };
+  let start = '0000', limiter = null;
+  ts.forEach(t => { if (ser[t].d[0] > start) { start = ser[t].d[0]; limiter = t; } });
+  const set = new Set(); ts.forEach(t => ser[t].d.forEach(d => { if (d >= start) set.add(d); }));
+  const dates = [...set].sort();
+  const px = {};
+  ts.forEach(t => {
+    const s = ser[t], out = new Array(dates.length); let j = 0, last = null;
+    for (let i = 0; i < dates.length; i++) { while (j < s.d.length && s.d[j] <= dates[i]) { last = s.ac[j]; j++; } out[i] = last; }
+    px[t] = out;
+  });
+  if (tickers.includes('CASH')) px.CASH = new Array(dates.length).fill(1);
+  return { dates, px, missing, limiter: ts.length > 1 ? limiter : null, start, spliced, firsts: Object.fromEntries(ts.map(t => [t, ser[t].d[0]])) };
+}
+const proxiesOf = models => { const p = {}; models.forEach(m => (m.holdings || []).forEach(h => { if (h.proxy) p[h.t] = h.proxy.toUpperCase(); })); return p; };
+const periodKey = (d, f) => f === 'M' ? d.slice(0, 7) : f === 'Q' ? d.slice(0, 4) + 'Q' + Math.ceil(+d.slice(5, 7) / 3) : f === 'A' ? d.slice(0, 4) : null;
+/* Daily backtest with drifting weights; rebalance to targets at the close of each period end.
+   targets: {T: w}  or a schedule [{from:'YYYY-MM-DD', tg:{T: w}}, ...] (allocation changes take effect at the
+   close of the first trading day on/after `from`). */
+function backtest(targets, al, i0, i1, reb) {
+  const sched = Array.isArray(targets) ? targets : [{ from: '0000', tg: targets }];
+  const T = [...new Set(sched.flatMap(s => Object.keys(s.tg)))].filter(t => al.px[t]);
+  const norm = tg => { const tot = T.reduce((a, t) => a + (tg[t] || 0), 0) || 1; return Object.fromEntries(T.map(t => [t, (tg[t] || 0) / tot])); };
+  let si = 0; while (si + 1 < sched.length && sched[si + 1].from <= al.dates[i0]) si++;
+  let tw = norm(sched[si].tg);
+  let w = { ...tw };
+  const r = [], c = Object.fromEntries(T.map(t => [t, []])), wsum = Object.fromEntries(T.map(t => [t, 0])), val = [1], dates = [al.dates[i0]];
+  const hr = Object.fromEntries(T.map(t => [t, []])), wd = Object.fromEntries(T.map(t => [t, []]));
+  const switches = [];
+  for (let i = i0 + 1; i <= i1; i++) {
+    let rp = 0;
+    const ri = {};
+    T.forEach(t => { const a = al.px[t][i - 1], b = al.px[t][i]; ri[t] = a && b ? b / a - 1 : 0; hr[t].push(ri[t]); wd[t].push(w[t]); rp += w[t] * ri[t]; c[t].push(w[t] * ri[t]); wsum[t] += w[t]; });
+    r.push(rp); val.push(val[val.length - 1] * (1 + rp)); dates.push(al.dates[i]);
+    T.forEach(t => w[t] = w[t] * (1 + ri[t]) / (1 + rp));
+    let sw = false; while (si + 1 < sched.length && sched[si + 1].from <= al.dates[i]) { si++; sw = true; }
+    if (sw) { tw = norm(sched[si].tg); w = { ...tw }; switches.push(al.dates[i]); }
+    else if (reb !== 'N' && i < i1 && periodKey(al.dates[i], reb) !== periodKey(al.dates[i + 1], reb)) w = { ...tw };
+  }
+  const n = r.length || 1;
+  return { r, c, val, dates, hr, wd, tw, ew: { ...w }, avgw: Object.fromEntries(T.map(t => [t, wsum[t] / n])), T, switches };
+}
+/* Advisory fee: deducted daily ((1 − fee)^(1/252) per trading day) */
+/* Advisory fee, net of which the model is shown.
+   method: 'D' daily accrual (fee/252 of value each day) · 'M' monthly, 'Q' quarterly, 'A' annually in arrears
+   (fee/k of the period-end value, charged at the last close of each period) · 'QA' quarterly in advance
+   (fee/4 of the value at the first close of each quarter). A period cut off by the start or end of the date range
+   is charged pro rata by calendar days. In arrears, the current unfinished period is only charged when `accrue` is on
+   (default off = fees taken on actual billing dates, like Koyfin and real account statements). */
+const FEE_METHODS = [['D', 'Daily accrual'], ['M', 'Monthly, in arrears'], ['Q', 'Quarterly, in arrears'], ['QA', 'Quarterly, in advance'], ['A', 'Annually, in arrears']];
+function applyFee(bt, feePct, method = 'D', accrue = false) {
+  if (!feePct) return bt;
+  const f = feePct / 100, n = bt.r.length, D = bt.dates;   // D[i+1] = date of return r[i]
+  const charge = new Array(n).fill(0);
+  if (method === 'D' || !method) charge.fill(f / 252);
+  else {
+    const fr = method === 'QA' ? 'Q' : method, k = fr === 'M' ? 12 : fr === 'Q' ? 4 : 1;
+    const key = d => periodKey(d, fr);
+    const bounds = d => { const y = +d.slice(0, 4), m = +d.slice(5, 7); const m0 = fr === 'M' ? m : fr === 'Q' ? m - (m - 1) % 3 : 1, len = fr === 'M' ? 1 : fr === 'Q' ? 3 : 12;
+      return [Date.UTC(y, m0 - 1, 1), Date.UTC(y, m0 - 1 + len, 1)]; };
+    const dayMs = d => Date.parse(d + 'T00:00:00Z');
+    for (let i = 0; i < n; i++) {
+      const d = D[i + 1], first = i === 0 || key(D[i]) !== key(d), last = i === n - 1 || key(D[i + 2]) !== key(d);
+      const [p0, p1] = bounds(d), span = p1 - p0;
+      if (method === 'QA') {
+        if (first) { const from = i === 0 ? dayMs(D[0]) : p0; charge[i] = f / k * Math.min(1, (p1 - Math.max(from, p0)) / span); }
+      } else if (last && (i < n - 1 || accrue)) {
+        const from = Math.max(p0, dayMs(D[0])), to = i === n - 1 ? Math.min(p1, dayMs(d) + 864e5) : p1;
+        charge[i] = f / k * Math.min(1, Math.max(0, (to - from) / span));
+      }
+    }
+  }
+  const r2 = bt.r.map((x, i) => (1 + x) * (1 - charge[i]) - 1), val = [1];
+  r2.forEach(x => val.push(val[val.length - 1] * (1 + x)));
+  return { ...bt, gross: bt.r, r: r2, val, feeDaily: r2.map((x, i) => x - bt.r[i]), feeMethod: method };
+}
+/* Take the window [k0 .. end] (k0 = index into bt.dates) out of a backtest that ran continuously from inception,
+   so every date range sees the portfolio as it really was on its start date (drifted weights, fee billing schedule)
+   instead of a fresh portfolio reset to target weights. */
+function sliceBT(bt, k0) {
+  if (!k0) return bt;
+  const n = bt.r.length, sl = a => a ? a.slice(k0) : a, v0 = bt.val[k0];
+  const T = bt.T, o = { ...bt, r: sl(bt.r), dates: bt.dates.slice(k0), val: bt.val.slice(k0).map(v => v / v0) };
+  o.c = Object.fromEntries(T.map(t => [t, sl(bt.c[t])])); o.hr = Object.fromEntries(T.map(t => [t, sl(bt.hr[t])])); o.wd = Object.fromEntries(T.map(t => [t, sl(bt.wd[t])]));
+  o.avgw = Object.fromEntries(T.map(t => [t, o.wd[t].reduce((a, x) => a + x, 0) / Math.max(1, n - k0)]));
+  if (bt.gross) o.gross = sl(bt.gross); if (bt.feeDaily) o.feeDaily = sl(bt.feeDaily);
+  o.switches = (bt.switches || []).filter(d => d > o.dates[0]);
+  return o;
+}
+const tgOf = hs => { const g = {}; (hs || []).filter(h => h.t && h.w > 0).forEach(h => g[h.t] = (g[h.t] || 0) + h.w); return g; };
+/* allocation schedule: past versions (effective dates) + current weights */
+function scheduleOf(m) {
+  if (m.versions && m.versions.length) return m.versions.slice().sort((a, b) => a.from < b.from ? -1 : 1).map(v => ({ from: v.from, tg: tgOf(v.holdings) }));
+  return [{ from: '0000', tg: tgOf(m.holdings) }];
+}
+const tickersOf = m => [...new Set([...(m.holdings || []), ...((m.versions || []).flatMap(v => v.holdings))].map(h => h.t).filter(Boolean))];
+/* A saved model used as a holding or benchmark ("@Model name") becomes a synthetic price series */
+const MODEL_STACK = new Set();
+function modelByRef(ref) { const n = String(ref).replace(/^@/, '').trim().toLowerCase(); return WS.models.find(m => m.name.toLowerCase() === n || m.id.toLowerCase() === n); }
+async function modelSeries(ref) {
+  const m = modelByRef(ref); if (!m || MODEL_STACK.has(m.id)) return null;
+  MODEL_STACK.add(m.id);
+  try {
+    const al = await alignSeries(tickersOf(m), proxiesOf([m]));
+    if (al.dates.length < 2) return null;
+    const bt = applyFee(backtest(scheduleOf(m), al, 0, al.dates.length - 1, m.rebalance || 'Q'), m.fee, m.feeFreq, m.feeAccrue);
+    const ac = bt.val.map(v => v * 100);
+    return { t: ref, d: bt.dates, o: ac, h: ac, l: ac, c: ac, ac, v: ac.map(() => 0), src: 'model', _prep: true };
+  } finally { MODEL_STACK.delete(m.id); }
+}
+/* Carino linking: daily contributions -> period contributions that add up exactly to the compounded return */
+function carino(daily, rTotal, rDaily) {
+  const k = x => Math.abs(x) < 1e-12 ? 1 : Math.log(1 + x) / x;
+  const K = k(rTotal);
+  return daily.reduce((s, ct, i) => s + ct * k(rDaily[i]) / K, 0);
+}
+function carinoActive(dailyActive, Rp, Rb, rp, rb) {
+  const kk = (a, b) => Math.abs(a - b) < 1e-12 ? 1 / (1 + a) : (Math.log(1 + a) - Math.log(1 + b)) / (a - b);
+  const K = kk(Rp, Rb);
+  return dailyActive.reduce((s, a, i) => s + a * kk(rp[i], rb[i]) / K, 0);
+}
+const mean = a => a.reduce((x, y) => x + y, 0) / (a.length || 1);
+const sd = a => { const m = mean(a); return Math.sqrt(a.reduce((x, y) => x + (y - m) ** 2, 0) / Math.max(1, a.length - 1)); };
+function cov(a, b) { const ma = mean(a), mb = mean(b); let s = 0; for (let i = 0; i < a.length; i++) s += (a[i] - ma) * (b[i] - mb); return s / Math.max(1, a.length - 1); }
+function monthly(r, dates) { const out = []; let k = null, acc = 1; for (let i = 0; i < r.length; i++) { const m = dates[i + 1].slice(0, 7); if (k !== null && m !== k) { out.push(acc - 1); acc = 1; } k = m; acc *= 1 + r[i]; } out.push(acc - 1); return out; }
+function perfStats(bt, bb, rfAnn) {
+  const R = bt.val[bt.val.length - 1] - 1;
+  const days = (Date.parse(bt.dates[bt.dates.length - 1]) - Date.parse(bt.dates[0])) / 864e5, yrs = days / 365.25;
+  const ann = yrs >= 1 ? Math.pow(1 + R, 1 / yrs) - 1 : null;
+  const vol = sd(bt.r) * Math.sqrt(252);
+  const rfD = Math.pow(1 + (rfAnn || 0), 1 / 252) - 1;
+  const sharpe = vol ? mean(bt.r.map(x => x - rfD)) * 252 / vol : null;
+  let pk = 1, mdd = 0, ddArr = [];
+  bt.val.forEach(v => { pk = Math.max(pk, v); const dd = v / pk - 1; ddArr.push(dd); mdd = Math.min(mdd, dd); });
+  const s = { R, ann, vol, sharpe, mdd, dd: ddArr, yrs };
+  if (bb) {
+    s.beta = cov(bt.r, bb.r) / (sd(bb.r) ** 2 || 1); s.corr = cov(bt.r, bb.r) / (sd(bt.r) * sd(bb.r) || 1);
+    const act = bt.r.map((x, i) => x - bb.r[i]); s.te = sd(act) * Math.sqrt(252); s.ir = s.te ? mean(act) * 252 / s.te : null;
+    const mp = monthly(bt.r, bt.dates), mb = monthly(bb.r, bb.dates);
+    const up = mb.map((x, i) => [mp[i], x]).filter(([, x]) => x > 0), dn = mb.map((x, i) => [mp[i], x]).filter(([, x]) => x < 0);
+    s.upCap = up.length ? mean(up.map(a => a[0])) / mean(up.map(a => a[1])) : null;
+    s.dnCap = dn.length ? mean(dn.map(a => a[0])) / mean(dn.map(a => a[1])) : null;
+  }
+  return s;
+}
+function calendarYears(bt) {
+  const out = {}; let y = null, acc = 1;
+  for (let i = 0; i < bt.r.length; i++) { const yy = bt.dates[i + 1].slice(0, 4); if (y !== null && yy !== y) { out[y] = acc - 1; acc = 1; } y = yy; acc *= 1 + bt.r[i]; }
+  if (y) out[y] = acc - 1; return out;
+}
+async function riskFree(al, i0, i1) {
+  const s = await prices('^IRX'); if (!s) return { rf: 0, src: 'none (0%)' };
+  const from = al.dates[i0], to = al.dates[i1]; const v = s.c.filter((_, i) => s.d[i] >= from && s.d[i] <= to);
+  return v.length ? { rf: mean(v) / 100, src: '13-wk T-bill avg' } : { rf: 0, src: 'none (0%)' };
+}
+async function runModel(model, period, toDate) {
+  const hold = model.holdings.filter(h => h.t && h.w > 0);
+  const bench = parseBlend(model.benchmark || 'SPY');
+  const all = [...new Set([...tickersOf(model), ...bench.map(b => b.t)])];
+  const al = await alignSeries(all, proxiesOf([model]));
+  if (al.dates.length < 3) return { error: 'Not enough price history yet for these tickers.', al };
+  const i1 = toDate ? Math.max(1, _onOrBefore(al.dates, toDate)) : al.dates.length - 1, i0 = Math.min(i1 - 1, periodStart(al.dates, period, i1));
+  // one continuous run from the earliest common date, then the requested window is cut out of it
+  const bt = sliceBT(applyFee(backtest(scheduleOf(model), al, 0, i1, model.rebalance || 'Q'), model.fee, model.feeFreq, model.feeAccrue), i0);
+  const bg = {}; bench.forEach(b => bg[b.t] = (bg[b.t] || 0) + b.w);
+  const bb = sliceBT(backtest(bg, al, 0, i1, 'M'), i0);
+  const { rf, src } = await riskFree(al, i0, i1);
+  const sp = perfStats(bt, bb, rf), sb = perfStats(bb, null, rf);
+  const Rp = sp.R, Rb = sb.R;
+  // Contribution: daily w_i*r_i, Carino-linked so rows add up to the model's compounded return.
+  // Active contribution vs benchmark: daily w_i*(r_i - r_bench); rows add up to model minus benchmark.
+  const contrib = bt.T.map(t => {
+    const ret = bt.hr[t].reduce((a, x) => a * (1 + x), 1) - 1;
+    const ct = carino(bt.c[t], Rp, bt.r);
+    const act = carinoActive(bt.hr[t].map((ri, i) => bt.wd[t][i] * (ri - bb.r[i])), Rp, Rb, bt.r, bb.r);
+    return { t, target: bt.tw[t], avgw: bt.avgw[t], ret, ct, act };
+  });
+  if (bt.feeDaily) contrib.push({ t: 'FEE', target: 0, avgw: 0, ret: bt.feeDaily.reduce((a, x) => a * (1 + x), 1) - 1, ct: carino(bt.feeDaily, Rp, bt.r), act: carinoActive(bt.feeDaily, Rp, Rb, bt.r, bb.r) });
+  return { bt, bb, sp, sb, contrib, al, i0, i1, rf, rfSrc: src, bench, full: periodFull(al.dates, period, i1), cal: calendarYears(bt), calB: calendarYears(bb) };
+}
+/* trailing return from a value series ending at its last date. key: '1D','1W','MTD','QTD','YTD','1M','3M','6M','1Y','3Y','5Y','10Y'
+   returns null when the series doesn't reach back far enough; 3Y+ are annualized (CAGR) */
+function trailing(bt, key) {
+  const d = bt.dates, v = bt.val, e = d.length - 1; if (e < 1) return null;
+  const P = { '1D': 1, '1W': 'w', 'MTD': 'mtd', 'QTD': 'qtd', 'YTD': 'ytd', '1M': 'm1', '3M': 'm3', '6M': 'm6', '1Y': 'y1', '3Y': 'y3', '5Y': 'y5', '10Y': 'y10', '20Y': 'y20' }[key];
+  let i0;
+  if (P === 'w') { const t = new Date(d[e] + 'T12:00:00Z'); t.setUTCDate(t.getUTCDate() - 7); const ds = t.toISOString().slice(0, 10); if (d[0] > ds) return null; i0 = _onOrBefore(d, ds); }
+  else { if (!periodFull(d, P, e)) return null; i0 = periodStart(d, P, e); }
+  const R = v[e] / v[i0] - 1, yrs = /^(\d+)Y$/.exec(key); const y = yrs ? +yrs[1] : 0;
+  return y >= 2 ? Math.pow(1 + R, 1 / y) - 1 : R;
+}
+/* Brinson-Fachler attribution by a classification, computed daily on drifted weights and Carino-linked
+   so allocation + selection (+ fees) add up exactly to the model's return minus the benchmark's.
+   Selection includes interaction (Koyfin convention). A class missing from one side uses the other side's
+   return for that day (so it is all allocation or all selection, never a fake loss). */
+function attribution(r, classify) {
+  const { bt, bb } = r, n = bt.r.length, Rp = r.sp.R, Rb = r.sb.R;
+  const clsP = {}, clsB = {}; bt.T.forEach(t => clsP[t] = classify(t)); bb.T.forEach(t => clsB[t] = classify(t));
+  const C = [...new Set([...Object.values(clsP), ...Object.values(clsB)])];
+  const A = Object.fromEntries(C.map(c => [c, { alloc: [], sel: [], wp: 0, wb: 0, gp: 1, gb: 1, hold: {} }]));
+  const gross = bt.gross || bt.r;
+  for (let i = 0; i < n; i++) {
+    const rbD = bb.r[i];
+    for (const c of C) {
+      let wp = 0, xp = 0, wb = 0, xb = 0;
+      bt.T.forEach(t => { if (clsP[t] === c) { wp += bt.wd[t][i]; xp += bt.wd[t][i] * bt.hr[t][i]; } });
+      bb.T.forEach(t => { if (clsB[t] === c) { wb += bb.wd[t][i]; xb += bb.wd[t][i] * bb.hr[t][i]; } });
+      const rpc = wp > 1e-12 ? xp / wp : null, rbc = wb > 1e-12 ? xb / wb : null;
+      const rbx = rbc ?? rbD, rpx = rpc ?? rbx;   // group missing from benchmark -> judged against the whole benchmark
+      const a = A[c]; a.alloc.push((wp - wb) * (rbx - rbD)); a.sel.push(wp * (rpx - rbx));
+      a.wp += wp; a.wb += wb; if (rpc !== null) a.gp *= 1 + rpc; if (rbc !== null) a.gb *= 1 + rbc;
+      bt.T.forEach(t => { if (clsP[t] === c) { const h = a.hold[t] = a.hold[t] || { sel: [], w: 0 }; h.sel.push(bt.wd[t][i] * (bt.hr[t][i] - rbx)); h.w += bt.wd[t][i]; } else if (a.hold[t]) a.hold[t].sel.push(0); });
+    }
+  }
+  const L = arr => carinoActive(arr, Rp, Rb, bt.r, bb.r);
+  const rows = C.map(c => { const a = A[c]; const alloc = L(a.alloc), sel = L(a.sel); return { c, wp: a.wp / n, wb: a.wb / n, rp: a.wp ? a.gp - 1 : null, rb: a.wb ? a.gb - 1 : null, alloc, sel, tot: alloc + sel, hold: Object.entries(a.hold).map(([t, h]) => ({ t, w: h.w / n, sel: L(h.sel.concat(new Array(Math.max(0, n - h.sel.length)).fill(0))) })) }; });
+  const fee = bt.feeDaily ? L(bt.feeDaily) : 0;
+  return { rows, fee, Rp, Rb, active: Rp - Rb, alloc: rows.reduce((s, x) => s + x.alloc, 0), sel: rows.reduce((s, x) => s + x.sel, 0), grossCheck: gross };
+}
+
+/* ---------- Stress tests & factor coefficients ---------- */
+const SCENARIOS = [
+  ['Dot-com bust', '2000-03-24', '2002-10-09'],
+  ['Global Financial Crisis', '2007-10-09', '2009-03-09'],
+  ['GFC rebound', '2009-03-09', '2010-04-23'],
+  ['2011 debt ceiling / Euro crisis', '2011-04-29', '2011-10-03'],
+  ['2015–16 oil & China slowdown', '2015-05-21', '2016-02-11'],
+  ['Q4 2018 Fed tightening', '2018-09-20', '2018-12-24'],
+  ['COVID crash', '2020-02-19', '2020-03-23'],
+  ['COVID rebound', '2020-03-23', '2020-08-18'],
+  ['2022 inflation & rate shock', '2022-01-03', '2022-10-12'],
+  ['2023 rate spike', '2023-07-31', '2023-10-27'],
+  ['2025 tariff shock', '2025-02-19', '2025-04-08'],
+];
+/* Most recent S&P 500 pullback: highest close in the past year, then the low after it */
+async function latestPullback() {
+  const s = await prices('SPY'); if (!s) return null;
+  const n = s.ac.length, i0 = Math.max(0, n - 252); let pk = i0;
+  for (let i = i0; i < n; i++) if (s.ac[i] > s.ac[pk]) pk = i;
+  let lo = pk; for (let i = pk; i < n; i++) if (s.ac[i] < s.ac[lo]) lo = i;
+  if (lo === pk || s.ac[lo] / s.ac[pk] - 1 > -0.03) return null;
+  return [`Latest pullback (S&P peak to low)`, s.d[pk], s.d[lo]];
+}
+/* Run each scenario window for a set of {name, targets, rebalance}; null when history doesn't reach back */
+async function stressTable(entries, al) {
+  const sc = [...SCENARIOS]; const lp = await latestPullback(); if (lp) sc.push(lp);
+  return sc.map(([name, a, b]) => {
+    if (!al.dates.length || al.dates[0] > a || al.dates[al.dates.length - 1] < b) return { name, a, b, res: entries.map(() => null) };
+    let i0 = 0; while (i0 + 1 < al.dates.length && al.dates[i0 + 1] <= a) i0++;
+    let i1 = i0; while (i1 + 1 < al.dates.length && al.dates[i1 + 1] <= b) i1++;
+    return { name, a, b, res: entries.map(e => { const bt = applyFee(backtest(e.targets, al, i0, i1, e.rebalance || 'Q'), e.fee, e.feeFreq); let pk = 1, dd = 0; bt.val.forEach(v => { pk = Math.max(pk, v); dd = Math.min(dd, v / pk - 1); }); return { R: bt.val[bt.val.length - 1] - 1, dd }; }) };
+  });
+}
+/* least squares y = a + b1*x1 + ... ; returns {b:[...], r2} */
+function ols(y, X) {
+  const n = y.length, k = X.length + 1;
+  const rows = y.map((_, i) => [1, ...X.map(x => x[i])]);
+  const A = Array.from({ length: k }, () => new Array(k).fill(0)), v = new Array(k).fill(0);
+  rows.forEach((r, i) => { for (let p = 0; p < k; p++) { v[p] += r[p] * y[i]; for (let q = 0; q < k; q++) A[p][q] += r[p] * r[q]; } });
+  for (let p = 0; p < k; p++) { let m = p; for (let q = p + 1; q < k; q++) if (Math.abs(A[q][p]) > Math.abs(A[m][p])) m = q; [A[p], A[m]] = [A[m], A[p]]; [v[p], v[m]] = [v[m], v[p]]; for (let q = p + 1; q < k; q++) { const f = A[q][p] / A[p][p]; for (let z = p; z < k; z++) A[q][z] -= f * A[p][z]; v[q] -= f * v[p]; } }
+  const b = new Array(k).fill(0); for (let p = k - 1; p >= 0; p--) { let s = v[p]; for (let q = p + 1; q < k; q++) s -= A[p][q] * b[q]; b[p] = s / A[p][p]; }
+  const fit = rows.map(r => r.reduce((s, x, j) => s + x * b[j], 0)), my = mean(y);
+  const ssr = y.reduce((s, yi, i) => s + (yi - fit[i]) ** 2, 0), sst = y.reduce((s, yi) => s + (yi - my) ** 2, 0);
+  return { b: b.slice(1), a: b[0], r2: sst ? 1 - ssr / sst : 0 };
+}
+const FACTORS = [['SPY', 'U.S. stocks'], ['IEF', 'Interest rates (7–10Y Treasuries)'], ['HYG', 'Credit (high yield)'], ['EFA', 'International stocks'], ['GLD', 'Gold'], ['UUP', 'U.S. dollar']];
+/* Factor coefficients from the last ~3 years of daily returns, plus shock estimates */
+async function factorProfile(bt) {
+  const N = Math.min(756, bt.r.length); if (N < 120) return null;
+  const dates = bt.dates.slice(-N - 1), y = bt.r.slice(-N);
+  const fr = {};
+  for (const [f] of FACTORS) {
+    const s = await prices(f); if (!s) continue;
+    const mp = new Map(s.d.map((d, i) => [d, s.ac[i]]));
+    let last = null; const lv = dates.map(d => { if (mp.has(d)) last = mp.get(d); return last; });
+    if (lv[0] === null) continue;
+    fr[f] = lv.slice(1).map((v, i) => lv[i] ? v / lv[i] - 1 : 0);
+  }
+  const single = Object.keys(fr).map(f => { const o = ols(y, [fr[f]]); return { f, beta: o.b[0], corr: cov(y, fr[f]) / (sd(y) * sd(fr[f]) || 1), r2: o.r2 }; });
+  let two = null;
+  if (fr.SPY && fr.IEF) { const o = ols(y, [fr.SPY, fr.IEF]); two = { eq: o.b[0], rate: o.b[1], r2: o.r2, alphaAnn: o.a * 252 }; }
+  const IEF_DUR = 7.0;  // approx. duration of 7–10Y Treasuries: +1% yield ≈ −7% price
+  const shocks = two ? [
+    ['Stocks −10%', two.eq * -0.10], ['Stocks −20%', two.eq * -0.20], ['Stocks −30%', two.eq * -0.30],
+    ['Rates +1% (bonds fall)', two.rate * -IEF_DUR / 100], ['Rates −1% (bonds rally)', two.rate * IEF_DUR / 100],
+    ['2022-style: stocks −20% & rates +2%', two.eq * -0.20 + two.rate * -2 * IEF_DUR / 100],
+    ['Flight to safety: stocks −20% & rates −1%', two.eq * -0.20 + two.rate * IEF_DUR / 100],
+  ] : [];
+  return { single, two, shocks, from: dates[0], to: dates[dates.length - 1] };
+}
+/* Several models on one shared calendar (same start date, same proxies) */
+async function runSet(models, benchStr, period) {
+  const bench = parseBlend(benchStr || 'SPY');
+  const all = [...new Set([...models.flatMap(m => tickersOf(m)), ...bench.map(b => b.t)])];
+  const al = await alignSeries(all, proxiesOf(models));
+  if (al.dates.length < 3) return { error: 'Not enough price history yet for these tickers.', al };
+  const i1 = al.dates.length - 1, i0 = periodStart(al.dates, period);
+  const { rf, src } = await riskFree(al, i0, i1);
+  const bg = {}; bench.forEach(b => bg[b.t] = (bg[b.t] || 0) + b.w);
+  const bb = sliceBT(backtest(bg, al, 0, i1, 'M'), i0);
+  const res = models.map(m => { const tg = scheduleOf(m); const bt = sliceBT(applyFee(backtest(tg, al, 0, i1, m.rebalance || 'Q'), m.fee, m.feeFreq, m.feeAccrue), i0); return { m, tg, bt, s: perfStats(bt, bb, rf), cal: calendarYears(bt) }; });
+  return { al, i0, i1, rf, rfSrc: src, bb, sb: perfStats(bb, null, rf), calB: calendarYears(bb), res, bench };
+}
+const PROXY_HINT = [[/tech/i, 'XLK'], [/large growth/i, 'QQQ'], [/large value/i, 'IWD'], [/large blend/i, 'SPY'], [/mid/i, 'IJH'], [/small/i, 'IWM'], [/foreign large|developed|eafe/i, 'EFA'], [/emerging/i, 'EEM'], [/high yield/i, 'HYG'], [/long gov|long-term/i, 'TLT'], [/short/i, 'SHY'], [/bond|core/i, 'AGG'], [/health/i, 'XLV'], [/financ/i, 'XLF'], [/energy|natural res/i, 'XLE'], [/real estate/i, 'VNQ'], [/utilit/i, 'XLU'], [/communica/i, 'VOX'], [/consumer cyc|discret/i, 'XLY'], [/consumer def|staples/i, 'XLP'], [/semicond/i, 'SMH'], [/industr/i, 'XLI'], [/dividend/i, 'DVY']];
+function suggestProxy(t) { const m = metaOf(t); const txt = `${m.category || ''} ${m.name || nameOf(t)}`; for (const [re, p] of PROXY_HINT) if (re.test(txt) && p !== t) return p; return 'SPY'; }
+
+/* ---------- Historical prices & IRS date-of-death valuation ----------
+   Price files are split-adjusted; `acts` (data/actions/<T>.json) holds splits/dividends so any day can be shown
+   "as traded" (the actual price that day) by multiplying back the splits that happened after it. */
+const splitFactorAfter = (acts, ds) => ((acts && acts.splits) || []).filter(([d]) => d > ds).reduce((a, [, r]) => a * r, 1);
+function barAt(s, i, acts, asTraded = true, basisDate = null) {
+  // basisDate: express prices per share as held on that date (so bars on both sides of a split are comparable)
+  const f = asTraded ? splitFactorAfter(acts, basisDate || s.d[i]) : 1, m = x => isNum(x) ? x * f : null;
+  return { d: s.d[i], o: m(s.o && s.o[i]), h: m(s.h && s.h[i]), l: m(s.l && s.l[i]), c: m(s.c[i]), ac: s.ac[i], v: s.v ? (isNum(s.v[i]) ? s.v[i] / f : null) : null, f };
+}
+const _idx = (d, ds) => { let lo = 0, hi = d.length - 1; while (lo <= hi) { const m = (lo + hi) >> 1; if (d[m] === ds) return m; if (d[m] < ds) lo = m + 1; else hi = m - 1; } return -1; };
+/* position of a date on the market calendar (SPY's trading days): a trading day gets its index; a weekend or
+   holiday sits half-way between its neighbours, so a Saturday is "half a day" from both Friday and Monday. */
+function calRank(cal, ds) { const i = _idx(cal, ds); if (i >= 0) return i; const j = _onOrBefore(cal, ds); return j + 0.5; }
+/* Fair market value per share on a valuation date, per Treas. Reg. §20.2031-2(b) (exchange-traded: stocks, ETFs)
+   or §20.2031-8(b) (mutual funds: NAV that day, else the last NAV before it). Returns the audit trail too. */
+function irsValue(s, acts, cal, ds, kind, basis = null) {   // basis: price per share as held on this date (default: the valuation date)
+  if (!s || !s.d || !s.d.length) return { err: 'No price history' };
+  if (ds < s.d[0]) return { err: `Price history starts ${s.d[0]}` };
+  if (ds > s.d[s.d.length - 1]) return { err: `Latest price on file is ${s.d[s.d.length - 1]}` };
+  const i = _idx(s.d, ds);
+  if (kind === 'nav') {
+    const j = i >= 0 ? i : _onOrBefore(s.d, ds), b = barAt(s, j, acts, true, basis || ds);
+    return { fmv: b.c, method: i >= 0 ? 'NAV (redemption price) on the date — Reg. §20.2031-8(b)' : `No NAV that day; last NAV before it (${b.d}) — Reg. §20.2031-8(b)`, used: [{ ...b, mean: b.c, w: 1 }], factor: b.f };
+  }
+  const hasHL = k => isNum(s.h && s.h[k]) && isNum(s.l && s.l[k]) && s.h[k] > 0 && s.l[k] > 0;
+  if (i >= 0 && hasHL(i)) { const b = barAt(s, i, acts, true, basis || ds); return { fmv: (b.h + b.l) / 2, method: 'Mean of the high and low on the date — Reg. §20.2031-2(b)(1)', used: [{ ...b, mean: (b.h + b.l) / 2, w: 1 }], factor: b.f }; }
+  // no sales that day: weighted average of the means on the nearest trading days before and after,
+  // weighted inversely by the number of trading days from each to the valuation date
+  let ib = (i >= 0 ? i : _onOrBefore(s.d, ds) + 1) - 1; while (ib >= 0 && !hasHL(ib)) ib--;
+  let ia = i >= 0 ? i + 1 : _onOrBefore(s.d, ds) + 1; while (ia < s.d.length && !hasHL(ia)) ia++;
+  const B = ib >= 0 ? barAt(s, ib, acts, true, basis || ds) : null, A = ia < s.d.length ? barAt(s, ia, acts, true, basis || ds) : null;
+  if (!B && !A) return { err: 'No high/low prices near that date' };
+  if (!A || !B) { const x = A || B; return { fmv: (x.h + x.l) / 2, method: `Only one side available — mean of high and low on ${x.d}`, used: [{ ...x, mean: (x.h + x.l) / 2, w: 1 }], factor: x.f, warn: 'The regulation calls for trading days on both sides; check this one.' }; }
+  const C = cal && cal.length ? cal : s.d, r0 = calRank(C, ds);
+  const a = r0 - calRank(C, B.d), b = calRank(C, A.d) - r0;           // trading days before / after
+  const mB = (B.h + B.l) / 2, mA = (A.h + A.l) / 2;
+  return { fmv: (b * mB + a * mA) / (a + b), method: `No trading that day — weighted average of the means on ${B.d} and ${A.d}, weighted inversely by trading days (${a === b ? 'equal weights' : `${fmtN(a)} before, ${fmtN(b)} after`}) — Reg. §20.2031-2(b)(1)`, used: [{ ...B, mean: mB, w: b / (a + b) }, { ...A, mean: mA, w: a / (a + b) }], factor: B.f };
+}
+const fmtN = x => Number.isInteger(x) ? String(x) : x.toFixed(1);
+/* alternate valuation date: six months after death (same day of the month, or the last day if that month is shorter) */
+function avdDate(ds) { return _shiftD(ds, -6); }
+/* dividends that went ex within the 45 days before death (possible receivable per Reg. §20.2031-2(i)), per share as of the date */
+function exDividendsNear(acts, ds, days = 45) {
+  const lo = new Date(Date.parse(ds) - days * 864e5).toISOString().slice(0, 10);
+  // Reg. §20.2031-2(i): a dividend is a receivable when death falls on/after the ex-date but before payment.
+  // FMP rows carry [ex, amount, pay, record, declared, paid]; older Yahoo rows have no pay date -> 'check'.
+  return ((acts && acts.divs) || []).filter(([d]) => d > lo && d <= ds).map(([d, amt, pay, rec]) => ({ d, amt: amt * splitFactorAfter(acts, d), pay: pay || null, rec: rec || null, status: !pay ? 'check' : pay > ds ? 'receivable' : 'paid' }));
+}

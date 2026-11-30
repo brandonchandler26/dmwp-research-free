@@ -1,0 +1,35 @@
+name: Data health watchdog (hourly)
+
+on:
+  schedule:
+    - cron: "7 13,22 * * 1-5"
+  workflow_dispatch:
+  push:
+    paths: ["scripts/health_check.py", ".github/workflows/health.yml"]
+
+concurrency:
+  group: robot-health
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+  issues: write
+  actions: write
+
+jobs:
+  check:
+    if: github.repository != 'brandonchandler26/dmwp-research-free'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check every dataset
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python scripts/health_check.py
+      - name: Save verdict
+        run: |
+          bash scripts/commit_push.sh "data: health check" data/status

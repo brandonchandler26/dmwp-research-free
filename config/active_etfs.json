@@ -1,0 +1,9 @@
+{
+  "_note": "Active equity ETFs whose daily holdings feed the active-manager flow tracker (Smart money -> Active ETF flows). Largest actively managed equity ETFs per issuer by assets (checked against FMP, Nov 29 2026). Active ETFs disclose full holdings every day. Bond ETFs are left out (the tracker reads stock trades) and so are quant funds with thousands of names (Dimensional, Avantis). Add or remove tickers freely.",
+  "JPMorgan": ["JEPI", "JEPQ", "JIRE", "JGRO", "JAVA", "JGLO", "JIVE", "HELO", "JTEK", "JMEE", "JPEF", "JEMA", "LGDS", "ROCY", "JUSA"],
+  "Fidelity": ["FBCG", "FENI", "FELC", "FMDE", "FESM", "FELG", "FELV", "FFLC", "FMAG", "FBCV", "FGRO", "FDTX", "FBOT", "FDCF", "FEMR"],
+  "BlackRock": ["DYNF", "BAI", "THRO", "BLCR", "BALI", "BLCV", "BIDD", "TEK", "BGRO", "BMED", "BPAY"],
+  "Capital Group": ["CGDV", "CGGR", "CGUS", "CGGO", "CGXU", "CGDG", "CGMM", "CGGE", "CGNG", "CGIC", "CGCV", "CGIE", "CGBL", "CGVV", "CGGG"],
+  "T. Rowe Price": ["TCAF", "TSPA", "TMSL", "TCHP", "TOUS", "TGRT", "TDVG", "TVAL", "TGRW", "TEQI", "TTEQ", "TIER", "TURF", "TCAL", "THEQ"],
+  "ARK": ["ARKK", "ARKW", "ARKG", "ARKQ", "ARKF", "ARKX"]
+}

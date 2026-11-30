@@ -1,0 +1,41 @@
+name: CUSIP lookup (bonds, Treasuries, CDs)
+
+on:
+  repository_dispatch:
+    types: [cusip]
+  workflow_dispatch:
+    inputs:
+      cusips:
+        description: "CUSIPs (comma separated)"
+        required: true
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  run:
+    if: github.repository != 'brandonchandler26/dmwp-research-free'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests
+      - name: Look up
+        env:
+          CUSIPS: ${{ github.event.client_payload.cusips || inputs.cusips }}
+          FMP_API_KEY: ${{ secrets.FMP_API_KEY }}
+        run: python scripts/fetch_cusip.py "$CUSIPS"
+      - name: Commit
+        env:
+          CUSIPS: ${{ github.event.client_payload.cusips || inputs.cusips }}
+        run: |
+          bash scripts/commit_push.sh "data: cusip $CUSIPS" data/bonds
+      - name: Alert on failure
+        if: failure()
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/alert_failure.py

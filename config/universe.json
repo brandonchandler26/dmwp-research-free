@@ -1,0 +1,136 @@
+{
+  "_note": "Tickers the data robot always pulls. Tickers in your models and watchlists (config/workspace.json, written by the app's GitHub sync) are added automatically.",
+  "markets": [
+    "SPY",
+    "QQQ",
+    "IWM",
+    "DIA",
+    "VTI",
+    "VXUS",
+    "EFA",
+    "EEM",
+    "AGG",
+    "BND",
+    "TLT",
+    "IEF",
+    "SHY",
+    "HYG",
+    "LQD",
+    "GLD",
+    "SLV",
+    "USO",
+    "UUP",
+    "^VIX",
+    "^TNX",
+    "^IRX"
+  ],
+  "sectors": [
+    "XLK",
+    "XLF",
+    "XLV",
+    "XLY",
+    "XLP",
+    "XLE",
+    "XLI",
+    "XLB",
+    "XLU",
+    "XLRE",
+    "XLC"
+  ],
+  "holdings": {
+    "_note": "ETFs whose daily holdings are pulled and compared. adapter: auto | ssga | invesco | vanguard | ishares | url | top10. For 'ishares' give the product page URL; for 'url' give any CSV/XLSX holdings download link.",
+    "SPY": {
+      "adapter": "ssga"
+    },
+    "XLK": {
+      "adapter": "ssga"
+    },
+    "XLF": {
+      "adapter": "ssga"
+    },
+    "XLV": {
+      "adapter": "ssga"
+    },
+    "QQQ": {
+      "adapter": "invesco"
+    },
+    "RSP": {
+      "adapter": "invesco"
+    },
+    "VOO": {
+      "adapter": "vanguard"
+    },
+    "VTI": {
+      "adapter": "vanguard"
+    },
+    "IEMG": {
+      "adapter": "ishares",
+      "url": "https://www.ishares.com/us/products/244050/ishares-core-msci-emerging-markets-etf"
+    },
+    "DYNF": {
+      "adapter": "ishares",
+      "url": "https://www.ishares.com/us/products/307283/"
+    },
+    "ILCG": {
+      "adapter": "ishares",
+      "url": "https://www.ishares.com/us/products/239580/"
+    },
+    "SCHG": {
+      "adapter": "auto"
+    },
+    "SCHV": {
+      "adapter": "auto"
+    },
+    "SCHD": {
+      "adapter": "auto"
+    },
+    "DGRO": {
+      "adapter": "ishares",
+      "url": "https://www.ishares.com/us/products/264623/"
+    },
+    "FVAL": {
+      "adapter": "auto"
+    },
+    "WINN": {
+      "adapter": "auto"
+    },
+    "FAGCX": {
+      "adapter": "top10"
+    }
+  },
+  "change_thresholds": {
+    "weight_pct_pts": 0.1,
+    "share_change_pct": 1.0
+  },
+  "futures": [
+    "ES=F",
+    "NQ=F",
+    "YM=F",
+    "RTY=F",
+    "ZN=F",
+    "ZB=F",
+    "CL=F",
+    "NG=F",
+    "GC=F",
+    "SI=F",
+    "HG=F",
+    "DX-Y.NYB",
+    "BTC=F"
+  ],
+  "extra": [
+    "VOO",
+    "RSP",
+    "ACWI",
+    "TIP",
+    "SCHG",
+    "SCHD",
+    "VEA",
+    "IEMG",
+    "FXAIX",
+    "^GSPC",
+    "^DJI",
+    "^IXIC",
+    "^NDX",
+    "^RUT"
+  ]
+}

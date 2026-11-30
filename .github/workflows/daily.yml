@@ -1,0 +1,102 @@
+name: Daily data (prices, fund data, holdings, yields)
+
+on:
+  schedule:
+    - cron: "40 21 * * 1-5"   # ~4:40 pm ET (EST) / 5:40 pm (EDT): closing prices + NAVs
+    - cron: "20 12 * * 1-5"   # ~7:20 am ET: issuers have posted overnight holdings files
+  workflow_dispatch:
+    inputs:
+      full_meta:
+        description: "Refresh all fund metadata"
+        type: boolean
+        default: false
+  push:
+    paths: ["config/**"]       # re-run when you add tickers/models
+
+concurrency:
+  group: robot-daily
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  run:
+    if: github.repository != 'brandonchandler26/dmwp-research-free'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - name: Prices + metadata
+        env:
+          TIINGO_API_KEY: ${{ secrets.TIINGO_API_KEY }}
+          TIINGO_MAX_PER_RUN: ${{ vars.TIINGO_MAX_PER_RUN || '40' }}
+          FMP_API_KEY: ${{ secrets.FMP_API_KEY }}
+        run: python scripts/fetch_prices.py ${{ inputs.full_meta && '--full-meta' || '' }}
+      - name: ETF holdings + change detection
+        env:
+          FMP_API_KEY: ${{ secrets.FMP_API_KEY }}
+        run: python scripts/fetch_holdings.py
+        continue-on-error: true
+      - name: Active-manager flows (Blue Horseshoe-style tracker)
+        run: python scripts/active_flows.py
+        continue-on-error: true
+      - name: Fund statistics from FMP (valuation of holdings, N-PORT asset mix, 3Y beta, forward P/E)
+        env:
+          FMP_API_KEY: ${{ secrets.FMP_API_KEY }}
+        run: python scripts/fetch_fundstats.py
+        continue-on-error: true
+      - name: Treasury yields (FMP; FRED fallback)
+        env:
+          FMP_API_KEY: ${{ secrets.FMP_API_KEY }}
+        run: python scripts/fetch_macro.py
+        continue-on-error: true
+      - name: Market-wide data (sectors, economy, index members, screener, Congress/insiders)
+        env:
+          FMP_API_KEY: ${{ secrets.FMP_API_KEY }}
+        run: python scripts/fetch_market.py daily
+        continue-on-error: true
+      - name: Company research + calendars (FMP)
+        env:
+          FMP_API_KEY: ${{ secrets.FMP_API_KEY }}
+        run: python scripts/fetch_research.py
+        continue-on-error: true
+      - name: Free market data (FRED economy, Yahoo indexes/futures/FX/crypto, sector moves)
+        env:
+          FMP_API_KEY: ${{ secrets.FMP_API_KEY }}
+        run: python scripts/fetch_free.py
+        continue-on-error: true
+      - name: Which keys are set (no values recorded)
+        env:
+          TIINGO_API_KEY: ${{ secrets.TIINGO_API_KEY }}
+          FINNHUB_API_KEY: ${{ secrets.FINNHUB_API_KEY }}
+          FMP_API_KEY: ${{ secrets.FMP_API_KEY }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          TIINGO_MAX_PER_RUN: ${{ vars.TIINGO_MAX_PER_RUN || '40' }}
+        run: python scripts/key_status.py
+        continue-on-error: true
+      - name: Alerts
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          ALERT_EMAIL: ${{ secrets.ALERT_EMAIL }}
+        run: python scripts/alerts.py daily
+        continue-on-error: true
+      - name: Commit data
+        run: |
+          bash scripts/commit_push.sh "data: daily $(date -u +%F)" data
+      - name: Alert on failure
+        if: failure()
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/alert_failure.py

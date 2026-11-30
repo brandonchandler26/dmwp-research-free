@@ -1,0 +1,82 @@
+name: Intraday (hourly in market hours)
+
+on:
+  schedule:
+    - cron: "35 14-21 * * 1-5"     # hourly during U.S. trading hours (free Actions minutes)
+  workflow_dispatch:
+  push:
+    paths: [".github/workflows/intraday.yml", "scripts/fetch_intraday.py", "scripts/fetch_overnight.py", "scripts/fetch_hyperliquid.py", "scripts/fmp.py", "scripts/fetch_market.py"]
+
+concurrency:
+  group: robot-intraday
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  run:
+    if: github.repository != 'brandonchandler26/dmwp-research-free'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Which sessions are open?
+        id: gate
+        run: |
+          H=$(TZ=America/New_York date +%H%M); D=$(TZ=America/New_York date +%u)
+          STOCK=0; FUT=0
+          # stock pre-market, regular and after-hours: 4:00am–8:15pm ET, Mon–Fri
+          if [ "$D" -le 5 ] && [ "$H" -ge 0400 ] && [ "$H" -le 2015 ]; then STOCK=1; fi
+          # CME Globex: Sun 6pm – Fri 5pm ET, daily break 5–6pm
+          if [ "$D" -eq 7 ] && [ "$H" -ge 1800 ]; then FUT=1; fi
+          if [ "$D" -ge 1 ] && [ "$D" -le 4 ] && { [ "$H" -lt 1700 ] || [ "$H" -ge 1800 ]; }; then FUT=1; fi
+          if [ "$D" -eq 5 ] && [ "$H" -lt 1715 ]; then FUT=1; fi
+          if [ "${{ github.event_name }}" != "schedule" ]; then STOCK=1; FUT=1; fi
+          echo "stock=$STOCK" >> $GITHUB_OUTPUT; echo "fut=$FUT" >> $GITHUB_OUTPUT
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Hyperliquid snapshot (24/7)
+        continue-on-error: true
+        run: python scripts/fetch_hyperliquid.py
+      - if: steps.gate.outputs.stock == '1' || steps.gate.outputs.fut == '1'
+        run: pip install -r requirements.txt
+      - name: Intraday bars + quotes (incl. pre/after-hours)
+        if: steps.gate.outputs.stock == '1'
+        env:
+          FINNHUB_API_KEY: ${{ secrets.FINNHUB_API_KEY }}
+          FMP_API_KEY: ${{ secrets.FMP_API_KEY }}
+        run: python scripts/fetch_intraday.py
+      - name: Futures board
+        if: steps.gate.outputs.fut == '1'
+        env:
+          FMP_API_KEY: ${{ secrets.FMP_API_KEY }}
+        run: python scripts/fetch_overnight.py
+      - name: Market pulse (movers, sectors, commodities, FX, crypto, world indexes)
+        if: steps.gate.outputs.stock == '1' || steps.gate.outputs.fut == '1'
+        continue-on-error: true
+        env:
+          FMP_API_KEY: ${{ secrets.FMP_API_KEY }}
+        run: python scripts/fetch_market.py fast
+      - name: Price / big-move alerts
+        if: steps.gate.outputs.stock == '1'
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          ALERT_EMAIL: ${{ secrets.ALERT_EMAIL }}
+        run: python scripts/alerts.py intraday
+      - name: Commit
+        run: |
+          bash scripts/commit_push.sh "data: intraday/overnight $(date -u +%FT%H%M)" data
+      - name: Alert on failure
+        if: failure()
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/alert_failure.py

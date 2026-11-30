@@ -1,0 +1,36 @@
+name: Market mechanics (daily after the close)
+
+on:
+  schedule:
+    - cron: "20 23 * * 1-5"     # ~6:20 pm ET: Cboe's daily statistics and the closing bars are in
+  workflow_dispatch:
+  push:
+    paths: ["scripts/fetch_mechanics.py", ".github/workflows/mechanics.yml"]
+
+concurrency:
+  group: robot-mechanics
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  mechanics:
+    if: github.repository != 'brandonchandler26/dmwp-research-free'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - name: Volatility, positioning, breadth, put/call, calendar flows
+        env:
+          FMP_API_KEY: ${{ secrets.FMP_API_KEY }}
+          FINNHUB_API_KEY: ${{ secrets.FINNHUB_API_KEY }}
+        run: python scripts/fetch_mechanics.py
+      - name: Save data
+        run: |
+          bash scripts/commit_push.sh "data: market mechanics" data/market data/status
