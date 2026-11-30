@@ -6,7 +6,7 @@ from pathlib import Path
 src = Path(__file__).parent / "src"
 html = (src / "template.html").read_text()
 css = (src / "style.css").read_text()
-js = "\n".join((src / f).read_text() for f in ["core.js", "fmpx.js", "chart.js", "views.js", "watch.js", "models2.js", "extras.js", "history.js", "research.js", "importer.js", "composite.js", "fundcompare.js", "fundpage.js", "gamma.js", "mechanics.js", "free.js", "tablekit.js", "main.js"])
+js = "\n".join((src / f).read_text() for f in ["core.js", "fmpx.js", "chart.js", "views.js", "watch.js", "models2.js", "extras.js", "history.js", "research.js", "importer.js", "composite.js", "fundcompare.js", "fundpage.js", "gamma.js", "mechanics.js", "optim.js", "free.js", "tablekit.js", "main.js"])
 import json
 ed_file = Path(__file__).parent / "config" / "edition.json"
 EDITION = json.loads(ed_file.read_text()).get("edition", "full") if ed_file.exists() else "full"

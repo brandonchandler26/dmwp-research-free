@@ -1,6 +1,6 @@
 /* ===== Model portfolio tabs, Koyfin layout =====
    Summary · Exposure · Performance Chart · Returns Analysis · Historical Returns · Risk · Analysis · Holdings Matrix · Scatter Plot */
-const MTABS2 = ['Summary', 'Exposure', 'Performance Chart', 'Returns Analysis', 'Historical Returns', 'Risk', 'Analysis', 'Holdings Matrix', 'Scatter Plot', 'Notes & Log'];
+const MTABS2 = ['Summary', 'Exposure', 'Performance Chart', 'Returns Analysis', 'Historical Returns', 'Risk', 'Analysis', 'Holdings Matrix', 'Scatter Plot', 'Efficient Frontier', 'Notes & Log'];
 const RANGE_TABS = new Set(['Performance Chart', 'Returns Analysis', 'Risk', 'Analysis', 'Scatter Plot']);
 function mTabNow() {
   let t = LS.get('dmwp:mtab', 'Summary');
@@ -47,6 +47,7 @@ async function analyze(m) {
     else if (tab === 'Notes & Log') await logTab(m, out);
     else if (tab === 'Holdings Matrix') await analyzeLegacy(m, 'Holdings');
     else if (tab === 'Scatter Plot') await tabScatter(m, out);
+    else if (tab === 'Efficient Frontier') await tabOptimize(m, out);
   } catch (e) { console.error(e); out.innerHTML = `<div class="notice warn">Couldn't build this tab: ${esc(e.message)}</div>`; }
   wireSub(out, m); wireDl(out, base);
 }

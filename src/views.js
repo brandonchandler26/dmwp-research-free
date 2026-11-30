@@ -465,7 +465,8 @@ async function exposures(holdings, depth = 0) {
     const y = m.yield ?? m.divYield; if (isNum(y)) { E.yld += (y > 1 ? y : y * 100) * w; E.yldCov += w; }
     const A = m.assets || {};
     let eq = A.stockPosition, bd = A.bondPosition, ca = A.cashPosition;
-    if (!isNum(eq) && !isNum(bd)) { const txt = `${m.category || ''} ${m.name || ''}`; if (/bond|treasur|income|aggregate|credit|muni|yield|duration/i.test(txt)) { eq = 0; bd = 100; ca = 0; } else { eq = 100; bd = 0; ca = 0; } }
+    if (!isNum(eq) && !isNum(bd) && (isNum(A.otherPosition) || isNum(ca))) { eq = 0; bd = 0; }   // e.g. a gold trust reports only "other 100%"
+    if (!isNum(eq) && !isNum(bd)) { const txt = `${m.category || ''} ${m.name || ''} ${m.assetClass || ''}`; if (/commodit|gold|silver|precious metal|bitcoin|ether|crypto|oil fund|natural gas|managed futures/i.test(txt)) { eq = 0; bd = 0; ca = 0; } else if (/bond|treasur|income|aggregate|credit|muni|yield|duration/i.test(txt)) { eq = 0; bd = 100; ca = 0; } else { eq = 100; bd = 0; ca = 0; } }
     eq = (eq || 0) / 100; bd = (bd || 0) / 100; ca = (ca || 0) / 100; const ot = Math.max(0, 1 - eq - bd - ca);
     add(E.asset, 'Stocks', w * eq); add(E.asset, 'Bonds', w * bd); add(E.asset, 'Cash', w * ca); add(E.asset, 'Other', w * ot);
     if (eq > 0) {
