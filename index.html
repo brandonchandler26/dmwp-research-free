@@ -1114,7 +1114,14 @@ async function initData() {
 }
 function prep(s) {
   if (!s || s._prep) return s;
-  s.ac = s.ac || s.c; s._prep = true; return s;
+  s.ac = s.ac || s.c; s._prep = true;
+  // a daily bar for a session that hasn't closed (a robot run before/during market hours) is not a close: drop it so
+  // live quotes fold in normally instead of freezing at the partial bar
+  if (s.d && s.d.length > 1 && !/-USD$/.test(s.t || '')) {
+    const e = etParts(Date.now() / 1000), cut = /=F$/.test(s.t || '') ? 1050 : 990;
+    if (s.d[s.d.length - 1] >= e.date && e.min < cut) { const n = s.d.length; for (const k of Object.keys(s)) if (Array.isArray(s[k]) && s[k].length === n) s[k] = s[k].slice(0, -1); }
+  }
+  return s;
 }
 async function prices(t) {
   t = t.toUpperCase();
@@ -7698,7 +7705,12 @@ function setupSearch() {
     try { const r = await fetch(`https://api.github.com/repos/${WS.settings.gh.owner}/${WS.settings.gh.repo}/contents/data/ondemand?ref=${WS.settings.gh.branch || 'main'}`, { cache: 'no-store', headers: { Authorization: `Bearer ${WS.settings.gh.token}` } }); if (r.ok) (await r.json()).forEach(f => { const t = f.name.replace(/\.json$/, '').replace(/^_/, '^'); if (!D.universe.has(t)) OD.known[t] = true; }); } catch (e) { }
   }
   const b = $('#modeBadge'); b.textContent = D.mode === 'demo' ? 'Demo data' : (WS.settings.fmp || WS.settings.finnhub ? 'Live' : 'Delayed'); b.classList.toggle('live', D.mode === 'live');
-  { const h = (D.status || {}).health; if (h && !h.ok) { b.textContent = 'Check data'; b.classList.remove('live'); b.classList.add('warn'); b.style.cursor = 'pointer'; b.title = h.problems.join('\n'); b.onclick = () => nav('#/settings'); } }
+  { const h = (D.status || {}).health;
+    // robot files this browser replaces with live data don't need a warning: quotes, futures and pulse come live from FMP
+    // with a key here; the Hyperliquid page always loads live
+    const live = p => /Hyperliquid/.test(p) || (FMPX.on() && /Intraday quotes|Futures board|Market pulse/.test(p));
+    const probs = h && !h.ok ? (h.problems || []).filter(p => !live(p)) : [];
+    if (probs.length) { b.textContent = 'Check data'; b.classList.remove('live'); b.classList.add('warn'); b.style.cursor = 'pointer'; b.title = probs.join('\n'); b.onclick = () => nav('#/settings'); } }
   window.addEventListener('hashchange', route);
   TK.start();
   route();

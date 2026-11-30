@@ -335,7 +335,14 @@ async function initData() {
 }
 function prep(s) {
   if (!s || s._prep) return s;
-  s.ac = s.ac || s.c; s._prep = true; return s;
+  s.ac = s.ac || s.c; s._prep = true;
+  // a daily bar for a session that hasn't closed (a robot run before/during market hours) is not a close: drop it so
+  // live quotes fold in normally instead of freezing at the partial bar
+  if (s.d && s.d.length > 1 && !/-USD$/.test(s.t || '')) {
+    const e = etParts(Date.now() / 1000), cut = /=F$/.test(s.t || '') ? 1050 : 990;
+    if (s.d[s.d.length - 1] >= e.date && e.min < cut) { const n = s.d.length; for (const k of Object.keys(s)) if (Array.isArray(s[k]) && s[k].length === n) s[k] = s[k].slice(0, -1); }
+  }
+  return s;
 }
 async function prices(t) {
   t = t.toUpperCase();

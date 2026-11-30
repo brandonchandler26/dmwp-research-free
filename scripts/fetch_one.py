@@ -11,7 +11,7 @@ import re
 
 from common import DATA, save_json, safe_name, now_iso, load_json, guard_series
 import fmp
-from fetch_prices import from_tiingo, from_fmp, yf_batch, meta_for, actions_for, TIINGO, FMP
+from fetch_prices import from_tiingo, from_fmp, yf_batch, meta_for, actions_for, completed_only, TIINGO, FMP
 
 
 def intraday(t):
@@ -58,7 +58,7 @@ def main(raw):
             print(status["msg"])
             continue
         pf = DATA / "prices" / f"{safe_name(t)}.json"
-        old = load_json(pf, None)
+        old = completed_only(load_json(pf, None), t)
         keep, note = guard_series(s, old, t)
         if note:
             print(f"guard {t}: {note}")

@@ -54,7 +54,12 @@ function setupSearch() {
     try { const r = await fetch(`https://api.github.com/repos/${WS.settings.gh.owner}/${WS.settings.gh.repo}/contents/data/ondemand?ref=${WS.settings.gh.branch || 'main'}`, { cache: 'no-store', headers: { Authorization: `Bearer ${WS.settings.gh.token}` } }); if (r.ok) (await r.json()).forEach(f => { const t = f.name.replace(/\.json$/, '').replace(/^_/, '^'); if (!D.universe.has(t)) OD.known[t] = true; }); } catch (e) { }
   }
   const b = $('#modeBadge'); b.textContent = D.mode === 'demo' ? 'Demo data' : (WS.settings.fmp || WS.settings.finnhub ? 'Live' : 'Delayed'); b.classList.toggle('live', D.mode === 'live');
-  { const h = (D.status || {}).health; if (h && !h.ok) { b.textContent = 'Check data'; b.classList.remove('live'); b.classList.add('warn'); b.style.cursor = 'pointer'; b.title = h.problems.join('\n'); b.onclick = () => nav('#/settings'); } }
+  { const h = (D.status || {}).health;
+    // robot files this browser replaces with live data don't need a warning: quotes, futures and pulse come live from FMP
+    // with a key here; the Hyperliquid page always loads live
+    const live = p => /Hyperliquid/.test(p) || (FMPX.on() && /Intraday quotes|Futures board|Market pulse/.test(p));
+    const probs = h && !h.ok ? (h.problems || []).filter(p => !live(p)) : [];
+    if (probs.length) { b.textContent = 'Check data'; b.classList.remove('live'); b.classList.add('warn'); b.style.cursor = 'pointer'; b.title = probs.join('\n'); b.onclick = () => nav('#/settings'); } }
   window.addEventListener('hashchange', route);
   TK.start();
   route();

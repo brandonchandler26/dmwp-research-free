@@ -285,6 +285,37 @@ def bulk_fill(tickers, got):
     return filled
 
 
+def completed_only(s, t):
+    """Drop a bar for a session that hasn't closed yet. Sources (FMP, Yahoo) return today's partial bar during
+    pre-market or the session; saved as a daily close it freezes live quotes in the app and misstates history.
+    Cutoffs (ET): 4:30 pm for stocks/ETFs/indexes/funds, 5:30 pm for futures. Crypto (-USD) trades 24/7 and is left alone."""
+    if not s or not s.get("d") or t.endswith("-USD"):
+        return s
+    from zoneinfo import ZoneInfo
+    now = dt.datetime.now(ZoneInfo("America/New_York"))
+    cutoff = (17, 30) if "=" in t else (16, 30)
+    if s["d"][-1] >= now.date().isoformat() and (now.hour, now.minute) < cutoff:
+        n = len(s["d"])
+        s = {k: (v[:-1] if isinstance(v, list) and len(v) == n else v) for k, v in s.items()}
+    return s
+
+
+def _wrap_one(f):
+    def g(t, *a, **k):
+        return completed_only(f(t, *a, **k), t)
+    return g
+
+
+def _wrap_batch(f):
+    def g(ts, *a, **k):
+        out = f(ts, *a, **k) or {}
+        return {t: completed_only(v, t) for t, v in out.items()}
+    return g
+
+
+from_fmp, from_tiingo, yf_batch = _wrap_one(from_fmp), _wrap_one(from_tiingo), _wrap_batch(yf_batch)
+
+
 def main():
     tickers = universe()
     print(f"Universe: {len(tickers)} tickers")
@@ -335,7 +366,8 @@ def main():
     guarded = []
     for t in list(got):
         f = DATA / "prices" / f"{safe_name(t)}.json"
-        old = load_json(f, None)
+        raw = load_json(f, None)
+        old = completed_only(raw, t)   # a partial bar saved by an earlier run never outranks a fresh download
         keep, note = guard_series(got[t], old, t)
         if note:
             print(f"  guard {t}: {note}")
@@ -343,7 +375,7 @@ def main():
         if keep is None:
             got.pop(t); missing.append(t); continue
         got[t] = keep
-        if keep is not old:
+        if keep is not old or old is not raw:
             save_json(f, {"t": t, **{k: v for k, v in keep.items() if k != "t"}})
 
     # Metadata: refresh fully on Mondays or when missing; otherwise keep
