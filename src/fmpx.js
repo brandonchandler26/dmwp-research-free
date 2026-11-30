@@ -4,6 +4,13 @@ const FMPX = {
   _c: new Map(), _inflight: new Map(),
   key() { return String(WS.settings.fmp || '').trim(); },
   on() { return !!this.key() && D.mode === 'live'; },
+  health: null,   // last call: {ok, at, why}
+  /* one plain sentence on where live quotes are coming from in this browser */
+  status() {
+    if (!this.key()) return { ok: false, msg: 'No FMP key in this browser — prices come from the data robot\'s file and can be stale. Add your FMP key in Settings (keys are saved per device and browser).' };
+    if (this.health && !this.health.ok) return { ok: false, msg: this.health.why + ' — showing the data robot\'s prices, which can be stale.' };
+    return { ok: true, msg: 'Live FMP prices, refreshed every 20 seconds and folded into today\'s WTD/MTD/QTD/YTD.' };
+  },
   async get(ep, params = {}, ttl = 300e3) {
     const k = this.key(); if (!k) return null;
     const id = ep + '?' + new URLSearchParams(params);
@@ -12,11 +19,12 @@ const FMPX = {
     const p = (async () => {
       try {
         const r = await fetch(`https://financialmodelingprep.com/stable/${ep}?${new URLSearchParams({ ...params, apikey: k })}`);
-        if (!r.ok) return null;
+        if (!r.ok) { this.health = { ok: false, at: Date.now(), why: r.status === 401 || r.status === 403 ? 'FMP rejected the key (' + r.status + ') — check it in Settings' : r.status === 429 ? 'FMP rate limit reached (429)' : 'FMP error ' + r.status }; return null; }
         const j = await r.json();
-        if (j && !Array.isArray(j) && (j['Error Message'] || j.error)) return null;
+        if (j && !Array.isArray(j) && (j['Error Message'] || j.error)) { this.health = { ok: false, at: Date.now(), why: 'FMP: ' + String(j['Error Message'] || j.error).slice(0, 120) }; return null; }
+        this.health = { ok: true, at: Date.now() };
         this._c.set(id, { at: Date.now(), v: j }); return j;
-      } catch (e) { return null; } finally { this._inflight.delete(id); }
+      } catch (e) { this.health = { ok: false, at: Date.now(), why: "Can't reach financialmodelingprep.com from this network (a work firewall may block it)" }; return null; } finally { this._inflight.delete(id); }
     })();
     this._inflight.set(id, p); return p;
   },

@@ -2066,6 +2066,13 @@ const FMPX = {
   _c: new Map(), _inflight: new Map(),
   key() { return String(WS.settings.fmp || '').trim(); },
   on() { return !!this.key() && D.mode === 'live'; },
+  health: null,   // last call: {ok, at, why}
+  /* one plain sentence on where live quotes are coming from in this browser */
+  status() {
+    if (!this.key()) return { ok: false, msg: 'No FMP key in this browser — prices come from the data robot\'s file and can be stale. Add your FMP key in Settings (keys are saved per device and browser).' };
+    if (this.health && !this.health.ok) return { ok: false, msg: this.health.why + ' — showing the data robot\'s prices, which can be stale.' };
+    return { ok: true, msg: 'Live FMP prices, refreshed every 20 seconds and folded into today\'s WTD/MTD/QTD/YTD.' };
+  },
   async get(ep, params = {}, ttl = 300e3) {
     const k = this.key(); if (!k) return null;
     const id = ep + '?' + new URLSearchParams(params);
@@ -2074,11 +2081,12 @@ const FMPX = {
     const p = (async () => {
       try {
         const r = await fetch(`https://financialmodelingprep.com/stable/${ep}?${new URLSearchParams({ ...params, apikey: k })}`);
-        if (!r.ok) return null;
+        if (!r.ok) { this.health = { ok: false, at: Date.now(), why: r.status === 401 || r.status === 403 ? 'FMP rejected the key (' + r.status + ') — check it in Settings' : r.status === 429 ? 'FMP rate limit reached (429)' : 'FMP error ' + r.status }; return null; }
         const j = await r.json();
-        if (j && !Array.isArray(j) && (j['Error Message'] || j.error)) return null;
+        if (j && !Array.isArray(j) && (j['Error Message'] || j.error)) { this.health = { ok: false, at: Date.now(), why: 'FMP: ' + String(j['Error Message'] || j.error).slice(0, 120) }; return null; }
+        this.health = { ok: true, at: Date.now() };
         this._c.set(id, { at: Date.now(), v: j }); return j;
-      } catch (e) { return null; } finally { this._inflight.delete(id); }
+      } catch (e) { this.health = { ok: false, at: Date.now(), why: "Can't reach financialmodelingprep.com from this network (a work firewall may block it)" }; return null; } finally { this._inflight.delete(id); }
     })();
     this._inflight.set(id, p); return p;
   },
@@ -3834,7 +3842,7 @@ function vSettings() {
     catch (e) { m.innerHTML = String(e.message).startsWith('AUTH') ? `<span class="down">✕ Massive refused: ${esc(e.message.slice(5))}</span> — the chain snapshot needs Options Starter or higher.` : `<span class="down">✕ ${esc(e.message)}</span>`; } };
   $('#sFhSave').onclick = () => { WS.settings.finnhub = $('#sFh').value.trim(); saveWS(false); D.quotes = {}; toast('Saved'); };
   $('#sFmpSave').onclick = () => { WS.settings.fmp = $('#sFmp').value.trim(); saveWS(false); D.quotes = {}; FMPX._c.clear(); toast('Saved'); };
-  $('#sFmpTest').onclick = async () => { WS.settings.fmp = $('#sFmp').value.trim(); FMPX._c.clear(); const q = await FMPX.one('quote', { symbol: 'SPY' }, 0); $('#sFmpMsg').innerHTML = q && q.price ? `<span class="up">✓ Working</span> — SPY ${fmt.p(q.price)} real-time. Click Save to keep it.` : '<span class="down">✕ No answer from FMP with that key.</span>'; };
+  $('#sFmpTest').onclick = async () => { WS.settings.fmp = $('#sFmp').value.trim(); FMPX._c.clear(); const q = await FMPX.one('quote', { symbol: 'SPY' }, 0); $('#sFmpMsg').innerHTML = q && q.price ? `<span class="up">✓ Working</span> — SPY ${fmt.p(q.price)} real-time. Click Save to keep it.` : `<span class="down">✕ ${esc((FMPX.health && FMPX.health.why) || 'No answer from FMP with that key.')}</span>`; };
   $('#gSave').onclick = async () => { Object.assign(g, { owner: $('#gOwner').value.trim().toLowerCase(), repo: $('#gRepo').value.trim().toLowerCase(), token: $('#gTok').value.trim(), auto: $('#gAuto').checked }); saveWS(false);
     try { const t = await GH.test(); GH.lastErr = t.ok ? null : t.msg; syncDot(); toast(t.msg, t.ok ? 2600 : 9000); if (t.ok) GH.pull(true); } catch (e) { toast('Could not reach GitHub'); } };
   $('#gPull').onclick = async () => { await GH.pull(); };
@@ -4266,9 +4274,9 @@ async function vWatch() {
   await draw();
   { const route0 = location.hash; metaFill(wl.tickers).then(n => { if (n && location.hash === route0) draw(); }); }   // names for tickers loaded on demand
   $('#wlCsv').onclick = () => { const L = WL_LAST; if (!L) return; const lines = [['Ticker', 'Name', ...L.cols.map(L.label)].join(',')].concat(L.data.map(r => [r.t, '"' + (nameOf(r.t) || '').replace(/"/g, '""') + '"', ...L.cols.map((c, i) => { const v = r.vals ? r.vals[i] : ''; return c.k === 'spark' ? '' : isNum(v) ? (['pct', 'pctn'].includes(c.k) ? (v * 100).toFixed(4) : v) : '"' + String(v ?? '').replace(/"/g, '""') + '"'; })].join(','))); const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([lines.join('\n')], { type: 'text/csv' })); a.download = `${wl.name} - ${view.name}.csv`; a.click(); };
-  $('#wlNote').innerHTML = `${tr ? 'Returns are total return (dividends reinvested)' : 'Returns are price only'}; 1Y and longer use the same calendar date, and 2Y+ are annualized. ${WS.settings.finnhub ? 'Prices refresh every 20 seconds and are folded into today\'s WTD/MTD/QTD/YTD.' : 'Prices are 15-min delayed — add a free Finnhub key in Settings for real-time.'} Mutual funds show end-of-day NAV. Hover or long-press a column header to see what it means. Relative and beta columns use ${esc(bench)}.`;
+  const setNote = () => { const el = $('#wlNote'); if (el) el.innerHTML = `${tr ? 'Returns are total return (dividends reinvested)' : 'Returns are price only'}; 1Y and longer use the same calendar date, and 2Y+ are annualized. ${(() => { const st = FMPX.status(); return FMPX.key() || !WS.settings.finnhub ? (st.ok ? st.msg : `<b class="down">⚠ ${esc(st.msg)}</b>`) : 'Prices refresh every 20 seconds (Finnhub) and are folded into today\'s WTD/MTD/QTD/YTD.'; })()} Mutual funds show end-of-day NAV. Hover or long-press a column header to see what it means. Relative and beta columns use ${esc(bench)}.`; }; setNote();
   QW.watch(wl.tickers);
-  clearInterval(window._wlT); window._wlT = setInterval(() => { if (location.hash !== route) return clearInterval(window._wlT); draw(); }, 20000);
+  clearInterval(window._wlT); window._wlT = setInterval(() => { if (location.hash !== route) return clearInterval(window._wlT); draw().then(setNote); }, 20000);
   if (missing.length) { $('#wlNote').insertAdjacentHTML('beforebegin', '<div id="wlLoad"></div>'); loadPanel($('#wlLoad'), missing, () => { for (const t of missing) for (const k of Object.keys(WLC)) if (k.startsWith(t + '|')) delete WLC[k]; vWatch(); }); }
 }
 let WL_LAST = null;
