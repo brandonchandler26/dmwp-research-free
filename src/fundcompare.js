@@ -119,7 +119,7 @@ async function vFundCompare(arg) {
     LS.set('dmwp:fcrng', rng);
     const ok = list.map((t, k) => [t, S[k], k]).filter(x => x[1]); if (!ok.length) return;
     const start0 = ok.map(([, s]) => s.d[0]).sort().pop(), end = ok.map(([, s]) => s.d[s.d.length - 1]).sort()[0];
-    const yrsN = { '1Y': 1, '3Y': 3, '5Y': 5, '10Y': 10 }[rng]; let start = yrsN ? ymd(new Date(Date.parse(end) - yrsN * 365.25 * 864e5)) : start0; if (start < start0) start = start0;
+    const yrsN = { '1Y': 1, '3Y': 3, '5Y': 5, '10Y': 10 }[rng]; let start = start0; if (yrsN) { const d0 = ok[0][1].d, i = _onOrBefore(d0, _shiftD(end, yrsN * 12)); if (i >= 0 && d0[i] > start0) start = d0[i]; }   // base = close on/before the same date N years back
     const x = ok[0][1].d.filter(d => d >= start && d <= end);
     const series = ok.map(([t, s, k]) => { const m = new Map(s.d.map((d, i) => [d, s.ac[i]])); let b = null, last = null; return { name: t, color: col(k), type: 'line', y: x.map(d => { const v = m.get(d) ?? last; last = v; if (b === null && isNum(v)) b = v; return isNum(v) && b ? 10000 * v / b : null; }) }; });
     new Chart($('#fcCh')).set({ x, series, endLabels: true, log: rng === 'Max' || rng === '10Y', yfmt: v => '$' + Math.round(v).toLocaleString() });

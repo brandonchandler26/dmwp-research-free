@@ -9,7 +9,7 @@ const mxUsd = v => isNum(v) ? (v < 0 ? '−$' : '$') + fmt.big(Math.abs(v)) : '�
 const mxSig = s => `<span class="${s > 0 ? 'up' : s < 0 ? 'down' : 'muted'}"><b>${s > 0 ? '+' + s : s < 0 ? '−' + Math.abs(s) : '0'}</b></span>`;
 const mxVerdictCls = v => v === 'Supportive' ? 'up' : v === 'Fragile' ? 'down' : '';
 const mxAfter = st => st ? `${mxPP(st.avg)} <span class="tiny muted">(${mxNum(st.pos, 0)}% up · n=${st.n})</span>` : '—';
-function mxSlice(s, keys, n) { const L = s.d.length, i0 = Math.max(0, L - n); const o = { d: s.d.slice(i0) }; keys.forEach(k => o[k] = (s[k] || []).slice(i0)); return o; }
+function mxSlice(s, keys, n) { const L = s.d.length, mo = { 130: 6, 260: 12, 520: 24 }[n], i0 = mo && /^\d{4}-\d\d-\d\d$/.test(s.d[L - 1] || '') ? periodStart(s.d, 'm' + mo) : Math.max(0, L - n); /* 6M/1Y/2Y = calendar months back */ const o = { d: s.d.slice(i0) }; keys.forEach(k => o[k] = (s[k] || []).slice(i0)); return o; }
 function mxRange(id, def = '260') { return segHTML(id, [['130', '6M'], ['260', '1Y'], ['520', '2Y']], LS.get('dmwp:' + id, def)); }
 
 async function vMechanics(tab) {
@@ -240,7 +240,7 @@ function mxCal(B) {
 /* ---------------- Overnight & gaps ---------------- */
 function mxGap(B) {
   const G = MX.gaps || {}, O = MX.overnight || {};
-  const onCard = (t, lab) => { const o = O[t]; if (!o) return ''; return `<div class="card"><h2>${lab} overnight <span class="tiny muted">6 pm – 9:30 am ET</span></h2><div class="kv"><div>Right now vs prior settle<b id="mxOn${t[0]}">—</b></div><div>Typical overnight move<b>±${mxNum(o.avgAbs)}%</b></div><div>Typical overnight range<b>${mxNum(o.avgRng)}%</b></div><div>Avg overnight volume<b>${o.avgV.toLocaleString()}</b></div></div>
+  const onCard = (t, lab) => { const o = O[t]; if (!o) return ''; return `<div class="card"><h2>${lab} overnight <span class="tiny muted">${etClock(1080, false)} – ${etClock(570)}</span></h2><div class="kv"><div>Right now vs prior settle<b id="mxOn${t[0]}">—</b></div><div>Typical overnight move<b>±${mxNum(o.avgAbs)}%</b></div><div>Typical overnight range<b>${mxNum(o.avgRng)}%</b></div><div>Avg overnight volume<b>${o.avgV.toLocaleString()}</b></div></div>
       ${tbl(['Session', 'Move', 'Range', 'Volume'], o.rows.slice().reverse().slice(0, 10).map(r => tr([dshort(r.d), `<span class="${cls(r.ret)}">${mxPP(r.ret)}</span>`, mxNum(r.rng) + '%', `${r.v.toLocaleString()}${r.v > o.avgV * 1.5 ? ' <span class="tiny down">heavy</span>' : ''}`])))}</div>`; };
   B.innerHTML = `<div class="grid g2">${onCard('ES=F', 'S&P 500 futures')}${onCard('NQ=F', 'Nasdaq-100 futures')}</div>
     <p class="tiny muted">Unusual overnight volume or range before news (the kind of tell that shows up in futures before an announcement) stands out against the typical session. Overnight sessions are thin, so large moves there often reverse or extend sharply at the open.</p>
@@ -256,7 +256,7 @@ async function mxLiveGap() {
   for (const t of ['ES=F', 'NQ=F']) {
     const el = $('#mxOn' + t[0]); if (!el || !O[t]) continue;
     const q = await Q.get(t).catch(() => null);
-    if (!q || !isNum(q.p) || !isNum(q.pc) || !mxFresh(q)) { el.innerHTML = '<span class="muted small">futures closed — live after 6 pm ET Sun–Thu</span>'; continue; }
+    if (!q || !isNum(q.p) || !isNum(q.pc) || !mxFresh(q)) { el.innerHTML = `<span class="muted small">futures closed — live after ${etClock(1080)} Sun–Thu</span>`; continue; }
     const r = (q.p / q.pc - 1) * 100, a = O[t].absMoves || [], pct = a.length ? Math.round(100 * a.filter(x => x <= Math.abs(r)).length / a.length) : null;
     el.innerHTML = `<span class="${cls(r)}">${mxPP(r)}</span> <span class="tiny muted">${isNum(pct) ? `bigger than ${pct}% of recent nights` : ''}</span>`;
   }
@@ -267,7 +267,7 @@ async function mxLiveGap() {
     const g = (es.p / es.pc - 1) * 100;
     $$('#mxBody tr[data-lo]').forEach(tr => { const on = g >= +tr.dataset.lo && g < +tr.dataset.hi; tr.style.background = on ? 'rgba(212,160,23,.18)' : ''; });
     box.innerHTML = `Futures point to a <b class="${cls(g)}">${mxPP(g)}</b> gap at the next open (approximate: futures vs prior settle) — highlighted below.`;
-  } else box.textContent = nyM >= 570 && nyM < 960 && marketOpen() ? 'Market is open: the gap row highlights before the next open.' : 'The implied gap appears while futures trade overnight (6 pm – 9:30 am ET, with your FMP key).';
+  } else box.textContent = nyM >= 570 && nyM < 960 && marketOpen() ? 'Market is open: the gap row highlights before the next open.' : `The implied gap appears while futures trade overnight (${etClock(1080, false)} – ${etClock(570)}, with your FMP key).`;
 }
 
 function mxGexCard() {

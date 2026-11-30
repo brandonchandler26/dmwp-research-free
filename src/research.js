@@ -109,7 +109,7 @@ function coOverview(t, R, el) {
 async function coPriceChart(t, box) {
   let x = [], y = [];
   const s = OD.have(t) ? await prices(t) : null;
-  if (s && s.d.length) { const i0 = Math.max(0, s.d.length - 252); x = s.d.slice(i0); y = s.c.slice(i0); }
+  if (s && s.d.length) { const i0 = periodStart(s.d, 'y1'); x = s.d.slice(i0); y = s.c.slice(i0); }
   else if (FMPX.on()) { const rows = (await FMPX.get('historical-price-eod/light', { symbol: t, from: ymd(new Date(Date.now() - 366 * 864e5)) }, 3600e3) || []).slice().reverse(); x = rows.map(r => r.date); y = rows.map(r => r.price); }
   if (!box) return;
   if (x.length < 2) { box.outerHTML = '<p class="muted small">No price history.</p>'; return; }
@@ -458,10 +458,10 @@ async function vEconomy() {
 }
 function econCal(ev) {
   if (!ev.length) return '<p class="muted small">No releases on file.</p>';
-  const etTime = e => esc(new Date(String(e.date).replace(' ', 'T') + 'Z').toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: 'America/New_York' }));
-  if (LS.get('dmwp:calflat', false)) return tbl(['Date', 'Time (ET)', '*Release', '*Impact', 'Prior', 'Forecast', 'Actual'], ev.slice().sort((a, b) => String(a.date).localeCompare(String(b.date))).map(e => tr([dshort(e.date), etTime(e), L(esc(e.event)), L(`<span class="${e.impact === 'High' ? 'down' : 'muted'}">${esc(e.impact)}</span>`), fmt.x(e.previous), fmt.x(e.estimate), e.actual != null ? `<b>${fmt.x(e.actual)}</b>` : '—'])));
+  const etTime = e => esc(new Date(String(e.date).replace(' ', 'T') + 'Z').toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: TZ() }));
+  if (LS.get('dmwp:calflat', false)) return tbl(['Date', `Time (${tzAbbr()})`, '*Release', '*Impact', 'Prior', 'Forecast', 'Actual'], ev.slice().sort((a, b) => String(a.date).localeCompare(String(b.date))).map(e => tr([dshort(e.date), etTime(e), L(esc(e.event)), L(`<span class="${e.impact === 'High' ? 'down' : 'muted'}">${esc(e.impact)}</span>`), fmt.x(e.previous), fmt.x(e.estimate), e.actual != null ? `<b>${fmt.x(e.actual)}</b>` : '—'])));
   const by = {}; ev.forEach(e => (by[String(e.date).slice(0, 10)] = by[String(e.date).slice(0, 10)] || []).push(e));
-  return Object.keys(by).sort().map(d => `<h3 style="margin:10px 0 4px">${new Date(d + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })}</h3>${tbl(['Time (ET)', '*Release', '*Impact', 'Prior', 'Forecast', 'Actual'], by[d].map(e => tr([esc(new Date(String(e.date).replace(' ', 'T') + 'Z').toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: 'America/New_York' })), L(esc(e.event)), L(`<span class="${e.impact === 'High' ? 'down' : 'muted'}">${esc(e.impact)}</span>`), fmt.x(e.previous), fmt.x(e.estimate), e.actual != null ? `<b>${fmt.x(e.actual)}</b>` : '—'])))}`).join('');
+  return Object.keys(by).sort().map(d => `<h3 style="margin:10px 0 4px">${new Date(d + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })}</h3>${tbl([`Time (${tzAbbr()})`, '*Release', '*Impact', 'Prior', 'Forecast', 'Actual'], by[d].map(e => tr([esc(new Date(String(e.date).replace(' ', 'T') + 'Z').toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: 'America/New_York' })), L(esc(e.event)), L(`<span class="${e.impact === 'High' ? 'down' : 'muted'}">${esc(e.impact)}</span>`), fmt.x(e.previous), fmt.x(e.estimate), e.actual != null ? `<b>${fmt.x(e.actual)}</b>` : '—'])))}`).join('');
 }
 
 /* ======================= CALENDARS ======================= */

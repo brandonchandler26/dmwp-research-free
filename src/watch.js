@@ -84,7 +84,7 @@ async function wlCalc(t, bench) {
   o.hi52 = Math.max(...hh); o.lo52 = Math.min(...ll);
   const v = s.v || []; const vv = v.slice(-63).filter(isNum); o.avgVol3m = vv.length ? vv.reduce((a, b) => a + b, 0) / vv.length : null; o.vol = v[n - 1];
   const dv = v.slice(-20).map((x, i) => x * c[n - 20 + i]).filter(isNum); o.dollarVol = dv.length ? dv.reduce((a, b) => a + b, 0) / dv.length : null;
-  o.spark3m = c.slice(-63); o.spark1y = c.slice(-252);
+  o.spark3m = c.slice(periodStart(d, 'm3')); o.spark1y = c.slice(periodStart(d, 'y1'));   // calendar 3 months / 1 year
   // trailing-12-month distribution yield implied by total return vs price return (works for every fund)
   const i1 = from(1); if (i1) { const tr = ac[n - 1] / ac[i1 - 1], pr = c[n - 1] / c[i1 - 1]; o.ttmYld = Math.max(0, tr / pr - 1); }
   // up days / positive months
@@ -127,9 +127,9 @@ const WCOLS = [
   { id: 'chg', g: 'Price & trading', l: 'Chg', k: 'p', c: 1, sign: 1, desc: 'Price change on the day', get: x => x.q && isNum(x.q.chg) ? x.q.chg : x.o.s.c[x.o.n - 1] - x.o.s.c[x.o.n - 2] },
   { id: 'd1', g: 'Price & trading', l: 'Chg %', k: 'pct', c: 1, h: .03, desc: '% change on the day', get: x => x.q && isNum(x.q.pct) ? x.q.pct : x.o.s.c[x.o.n - 1] / x.o.s.c[x.o.n - 2] - 1 },
   { id: 'ext', g: 'Price & trading', l: 'Pre/Post', k: 'pct', c: 1, desc: 'Pre-market or after-hours move vs the regular-session price', get: x => x.q && x.q.ext ? x.q.ext.pct : null },
-  { id: 'extp', g: 'Price & trading', l: 'Pre/Post price', k: 'p', desc: 'Latest pre-market (4:00–9:30 am ET) or after-hours (4:00–8:00 pm ET) trade price, stocks and ETFs', get: x => x.q && x.q.ext ? x.q.ext.p : null },
+  { id: 'extp', g: 'Price & trading', l: 'Pre/Post price', k: 'p', desc: `Latest pre-market (${etClock(240, false)}–${etClock(570)}) or after-hours (${etClock(960, false)}–${etClock(1200)}) trade price, stocks and ETFs`, get: x => x.q && x.q.ext ? x.q.ext.p : null },
   { id: 'extchg', g: 'Price & trading', l: 'Pre/Post chg', k: 'p', c: 1, sign: 1, desc: 'Pre-market or after-hours price minus the regular-session price, in dollars', get: x => x.q && x.q.ext ? x.q.ext.chg : null },
-  { id: 'extwhen', g: 'Price & trading', l: 'Pre/Post time', k: 'txt', desc: 'Which session (Pre or After) and the time of that trade, Eastern', get: x => { const e = x.q && x.q.ext; if (!e) return null; const tm = e.ts ? new Date(e.ts * 1000).toLocaleTimeString('en-US', { timeZone: 'America/New_York', hour: 'numeric', minute: '2-digit' }) : ''; return `${e.kind === 'pre' ? 'Pre' : e.kind === 'post' ? 'After' : 'Ext'}${tm ? ' ' + tm : ''}`; } },
+  { id: 'extwhen', g: 'Price & trading', l: 'Pre/Post time', k: 'txt', desc: 'Which session (Pre or After) and the time of that trade, in your time zone (Settings)', get: x => { const e = x.q && x.q.ext; if (!e) return null; const tm = e.ts ? new Date(e.ts * 1000).toLocaleTimeString('en-US', { timeZone: TZ(), hour: 'numeric', minute: '2-digit' }) : ''; return `${e.kind === 'pre' ? 'Pre' : e.kind === 'post' ? 'After' : 'Ext'}${tm ? ' ' + tm : ''}`; } },
   { id: 'asof', g: 'Price & trading', l: 'As of', k: 'date', desc: 'Date of the latest price', get: x => x.L.asOf },
   { id: 'vol', g: 'Price & trading', l: 'Volume', k: 'big', desc: 'Last session volume', get: x => x.o.vol },
   { id: 'avgvol', g: 'Price & trading', l: 'Avg vol 3M (sh)', k: 'big', desc: 'Average daily volume in shares, last 3 months', get: x => x.o.avgVol3m },

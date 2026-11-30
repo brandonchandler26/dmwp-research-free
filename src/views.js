@@ -35,7 +35,7 @@ const QW = {
         else if (f === 'pct') { el.textContent = fmt.pct(q.pct); el.className = cls(q.pct); }
         else if (f === 'both') { el.innerHTML = `<span class="${cls(q.chg)}">${q.chg > 0 ? '+' : ''}${fmt.p(q.chg)} (${fmt.pct(q.pct)})</span>`; }
         else if (f === 'ext') { const e = q.ext; el.innerHTML = e ? `${e.kind === 'post' ? 'After hours' : 'Pre-market'} <b class="num">${fmt.p(e.p)}</b> <span class="${cls(e.chg)}">${e.chg > 0 ? '+' : ''}${fmt.p(e.chg)} (${fmt.pct(e.pct)})</span>` : ''; }
-        else if (f === 'src') { const d = q.ts ? new Date(q.ts * 1000) : null; el.textContent = (/close/.test(q.src) ? 'At close' : q.src) + (d ? ' · ' + (/close|NAV/.test(q.src) ? d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }) : d.toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })) : ''); }
+        else if (f === 'src') { const d = q.ts ? new Date(q.ts * 1000) : null; el.textContent = (/close/.test(q.src) ? 'At close' : q.src) + (d ? ' · ' + (/close|NAV/.test(q.src) ? d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }) : fmtTZ(d.getTime(), { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) + ' ' + tzAbbr(d)) : ''); }
         else if (f === 'vs50' || f === 'vs200') { const st = STATS[t]; const m = st && st[f === 'vs50' ? 'sma50' : 'sma200']; const v = m ? q.p / m - 1 : null; el.textContent = fmt.pct(v, 1); el.className = cls(v); }
       });
     }
@@ -82,7 +82,8 @@ function yieldCurveSVG(y) {
 /* Watchlists live in watch.js */
 
 /* ---------- Chart ---------- */
-const RANGES = [['1D', 'i1'], ['5D', 'i5'], ['10D', 'i10'], ['1M', 21], ['3M', 63], ['6M', 126], ['YTD', 'ytd'], ['1Y', 252], ['3Y', 756], ['5Y', 1260], ['10Y', 2520], ['Max', 'max']];
+/* chart ranges: i<n> = n intraday sessions; calendar periods (m1 = one month back to the same date, like the return tables) */
+const RANGES = [['1D', 'i1'], ['5D', 'i5'], ['10D', 'i10'], ['1M', 'm1'], ['3M', 'm3'], ['6M', 'm6'], ['YTD', 'ytd'], ['1Y', 'y1'], ['3Y', 'y3'], ['5Y', 'y5'], ['10Y', 'y10'], ['Max', 'max']];
 // key, label, default color (null = no line color)
 const INDS = [['sma50', 'SMA 50', '#D4A017'], ['sma200', 'SMA 200', '#7A5AA6'], ['ema20', 'EMA 20', '#0E9F9F'], ['bb', 'Bollinger 20,2', '#5C8A2E'], ['vol', 'Volume', null], ['rsi', 'RSI 14', '#7A5AA6'], ['macd', 'MACD', '#00205B']];
 const CH_DEF = { main: '#00205B', up: '#16A34A', down: '#DC2626', macdSig: '#E07B00', sma50: '#D4A017', sma200: '#7A5AA6', ema20: '#0E9F9F', bb: '#5C8A2E', rsi: '#7A5AA6', macd: '#00205B' };
@@ -179,8 +180,6 @@ function aggregateBars(x, o, h, l, c, v, i0, per) {
    Stocks, ETFs, indexes: 9:30 am–4:00 pm ET (1:00 pm on early-close days). Futures (=F): CME session, 6:00 pm ET the
    evening before → 5:00 pm ET. Before the open, the last full session shows. While a session is live, empty slots run
    to the close so the day fills in left to right. Anything else (FX, crypto) keeps the calendar-day view. */
-const ETF_FMT = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
-function etParts(ts) { const o = {}; ETF_FMT.formatToParts(new Date(ts * 1000)).forEach(p => o[p.type] = p.value); return { date: `${o.year}-${o.month}-${o.day}`, min: +o.hour * 60 + +o.minute }; }
 function addDays(ymd, k) { const d = new Date(ymd + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + k); return d.toISOString().slice(0, 10); }
 function earlyCloseMin(ymd) {   // NYSE 1:00 pm closes: day after Thanksgiving, Christmas Eve, July 3 (weekdays)
   const d = new Date(ymd + 'T12:00:00Z'), y = d.getUTCFullYear(), m = d.getUTCMonth() + 1, day = d.getUTCDate(), wd = d.getUTCDay();
@@ -197,12 +196,16 @@ function sessionOf(t, ts) {   // {key, open, close} in ET minutes relative to th
   return { key: e.date, open: 570, close: earlyCloseMin(e.date) || 960, rel: e.min };
 }
 async function drawMain(t, S) {
+  if ($('#chart') && !$('#chart').querySelector('canvas')) return vChart(t);   // a notice replaced the chart earlier: rebuild it
   const rk = RANGES.find(r => r[0] === S.range)[1];
   const cmp = (S.cmpList || []).filter(x => x && x !== t).slice(0, 6);
   const C = S.colors;
   let x, o, h, l, c, v, intra = false, days = 1, note = '', intraStart = 0, S1D = null;
   if (typeof rk === 'string' && rk[0] === 'i') {
-    const s = await intraday(t);
+    days = +rk.slice(1);
+    let s = await intraday(t);
+    // the robot keeps a few sessions; for 5D/10D top up from FMP's live 5-minute bars when they cover more
+    if (days > 1 && FMPX.on()) { const sess = z => z && z.ts ? new Set(z.ts.map(x => etParts(x).date)).size : 0; if (sess(s) < days) { const f = await intradayFMP(t).catch(() => null); if (sess(f) > sess(s)) s = f; } }
     if (s && s.ts.length) {
       intra = true; days = +rk.slice(1);
       const dkey = ts => new Date(ts * 1000).toLocaleDateString('en-US', { timeZone: 'America/New_York' });
@@ -224,11 +227,19 @@ async function drawMain(t, S) {
       }
       // close the day on the official price: the closing auction print isn't in the 5-minute bars
       const q = D.quotes[t] || await Q.get(t);
-      const inWin = !S1D || (q && q.ts && (() => { const z = sessionOf(t, q.ts); return z.key === S1D.key && z.rel >= z.open && z.rel <= z.close + 20; })());
-      if (q && q.ts > x[x.length - 1] + 60 && isNum(q.p) && inWin) { x.push(q.ts); o.push(c[c.length - 1]); h.push(Math.max(q.p, c[c.length - 1])); l.push(Math.min(q.p, c[c.length - 1])); c.push(q.p); v.push(0); }
+      // place it inside the session it belongs to: a close print stamped after an early close sits at the real close time
+      let qts = q && q.ts, inWin = !!qts;
+      if (qts && tp1) { const z = sessionOf(t, qts), zl = sessionOf(t, x[x.length - 1]);
+        inWin = z.key === zl.key && z.rel >= z.open && (!S1D || z.key === S1D.key);
+        if (inWin && z.rel > z.close) qts = tp1 === 'REG' ? Math.round(etInstant(z.close, z.key) / 1000) : qts; }
+      if (q && qts > x[x.length - 1] + 60 && isNum(q.p) && inWin) { x.push(qts); o.push(c[c.length - 1]); h.push(Math.max(q.p, c[c.length - 1])); l.push(Math.min(q.p, c[c.length - 1])); c.push(q.p); v.push(0); }
       if (uniq.length < days) note = `Only ${uniq.length} sessions of intraday bars stored so far. `;
       note += `5-minute bars${D.mode === 'demo' ? ' (demo)' : ', refreshed every 15 min'}.`;
-    } else note = 'No intraday bars yet (they load during market hours). Showing 1 month.';
+    } else if (days === 1) {   // never substitute a longer range for 1D
+      const box = $('#chart'); box.classList.remove('chartbox');
+      box.innerHTML = `<div class="notice warn">Intraday (5-minute) bars for ${esc(t)} aren't available right now. <button class="btn sm" id="chRetry">Try again</button></div>`;
+      $('#chRetry').onclick = () => { delete D.intra[t.toUpperCase()]; vChart(t); }; return;
+    } else note = `No intraday bars available, so this shows the last ${days} daily closes instead. `;
   }
   let full;
   if (!intra) {
@@ -242,7 +253,8 @@ async function drawMain(t, S) {
     if (S.basis === 'tr') { const f = s.c.map((cc, i) => s.ac[i] / cc); o = o.map((z, i) => z * f[i]); h = h.map((z, i) => z * f[i]); l = l.map((z, i) => z * f[i]); c = s.ac; }
   }
   const n = x.length;
-  const i0 = intra ? intraStart : (typeof rk === 'string' && rk[0] === 'i') ? Math.max(0, n - 21) : rk === 'max' ? 0 : rk === 'ytd' ? Math.max(0, x.findIndex(d => d >= `${new Date().getFullYear()}-01-01`) - 1) : Math.max(0, n - 1 - rk);
+  // start at the base close of the requested period (same rule as the return tables), never earlier
+  const i0 = intra ? intraStart : (typeof rk === 'string' && rk[0] === 'i') ? Math.max(0, n - 1 - days) : periodStart(x, rk);
   const pct = cmp.length > 0;
   // candles: switch to weekly / monthly bars when daily ones would be thinner than ~3px (like Koyfin/Yahoo)
   const plotW = Math.max(200, ($('#chart').clientWidth || 600) - 64);
@@ -258,7 +270,7 @@ async function drawMain(t, S) {
     const lastTs = X[X.length - 1], z = sessionOf(t, lastTs), today = etParts(Date.now() / 1000).date;
     const live = S1D.key === today || (S1D.fut && S1D.key === addDays(today, 1));
     if (live && z.rel < S1D.close - 5) { let ts = Math.floor(lastTs / 300) * 300 + 300; while (sessionOf(t, ts).rel < S1D.close && PAD < 300) { X.push(ts); O.push(null); Hh.push(null); Lw.push(null); Cc.push(null); V.push(0); ts += 300; PAD++; } }
-    note = (S1D.fut ? 'Futures session: 6:00 pm ET the evening before → 5:00 pm ET. ' : `Regular session: 9:30 am → ${S1D.close === 960 ? '4:00' : '1:00'} pm ET${S1D.close === 960 ? '' : ' (early close)'}. `) + (PAD ? '' : S1D.key !== today ? 'Showing the last full session. ' : '') + note;
+    note = (S1D.fut ? `Futures session: ${etClock(1080, false)} the evening before → ${etClock(1020)}. ` : `Regular session: ${etClock(570, false)} → ${etClock(S1D.close)}${S1D.close === 960 ? '' : ' (early close)'}. `) + (PAD ? '' : S1D.key !== today ? 'Showing the last full session. ' : '') + note;
   }
   const pick = a => [...idx.map(i => a[i]), ...Array(PAD).fill(null)];   // sample a full-length series at the shown bars (+ blank slots)
   const useLog = S.scale !== 'lin';
@@ -1068,11 +1080,11 @@ async function vOvernight() {
       o = { ...o, fut: o.fut.map(f => { const r = f.fmp && by[f.fmp]; if (!r) return f; live++; return { ...f, p: r.price, pc: r.previousClose ?? f.pc, ts: r.timestamp || f.ts, live: true }; }) };
     }
     put('#ovFutSrc', live ? `FMP real-time · ${live} of ${o.fut.length} live, the rest every 15 min · change vs prior settle` : 'FMP continuous contracts, refreshed every 15 min · change vs prior settle');
-    put('#ovAt', 'Futures updated ' + new Date(o.at).toLocaleString('en-US', { weekday: 'short', hour: 'numeric', minute: '2-digit' }));
+    put('#ovAt', 'Futures updated ' + fmtTZ(o.at, { weekday: 'short', hour: 'numeric', minute: '2-digit' }) + ' ' + tzAbbr());
     const F = Object.fromEntries(o.fut.map(f => [f.t, f]));
     put('#ovFut', o.fut.map(f => { const ch = f.pc ? f.p / f.pc - 1 : null; const dec = f.p < 10 ? 4 : 2; return `<div class="tile" onclick="nav('#/chart/${encodeURIComponent(f.t)}')"><div class="row between"><b>${esc(f.t.replace('=F', ''))}</b><span class="tiny muted">${esc(f.grp)}</span></div><div class="tiny muted">${esc(f.name)}</div><div class="p">${fmt.p(f.p, dec)}</div>${rateFutKey(f.t) ? `<div>${futYieldHTML(futYield(f.t, f.p, f.pc, f.ts), true)}</div>` : ''}<div class="small"><span class="${cls(ch)}">${f.pc ? (f.p - f.pc > 0 ? '+' : '') + fmt.p(f.p - f.pc, dec) + ' (' + fmt.pct(ch) + ')' : '—'}</span></div><div>${sparkSVG(f.spark, 130, 26)}</div><div class="tiny muted">${ago(f.ts)}</div></div>`; }).join(''));
     const imp = []; for (const [fu, et] of IMPLIED) { const f = F[fu]; if (!f || !f.pStock) continue; const s = await prices(et); if (!s) continue; const ch = f.p / f.pStock - 1, last = s.c[s.c.length - 1]; imp.push(`<span class="chip on" style="cursor:default">${et} implied open <b class="num ${cls(ch)}" style="margin-left:4px">${fmt.p(last * (1 + ch))}</b> <span class="${cls(ch)}">${fmt.pct(ch)}</span></span>`); }
-    put('#ovImp', imp.join('') + (imp.length ? `<span class="tiny muted">≈ last close × futures move since the stock close${o.stockClose ? ' (' + new Date(o.stockClose * 1000).toLocaleString('en-US', { weekday: 'short', hour: 'numeric', minute: '2-digit' }) + ')' : ''}</span>` : ''));
+    put('#ovImp', imp.join('') + (imp.length ? `<span class="tiny muted">≈ last close × futures move since the stock close${o.stockClose ? ' (' + fmtTZ(o.stockClose * 1000, { weekday: 'short', hour: 'numeric', minute: '2-digit' }) + ')' : ''}</span>` : ''));
   };
   const movers = async () => {
     const box = $('#ovMov'); if (!box) return;
@@ -1080,7 +1092,7 @@ async function vOvernight() {
     const scope = LS.get('dmwp:ovscope', 'mine');
     const mine = new Set([...WS.watchlists.flatMap(w => w.tickers), ...WS.models.flatMap(m => tickersOf(m))]);
     const rows = Object.entries(q).filter(([t, x]) => x.ext && x.ext.p && x.ext.base && (scope === 'all' || mine.has(t))).map(([t, x]) => ({ t, kind: x.ext.kind, base: x.ext.base, p: x.ext.p, ch: x.ext.p / x.ext.base - 1, ts: x.ext.ts })).sort((a, c) => Math.abs(c.ch) - Math.abs(a.ch)).slice(0, 30);
-    box.innerHTML = rows.length ? `<div class="tbl-wrap"><table class="t"><tr><th class="l">Ticker</th><th class="l">Session</th><th>Close</th><th>Extended</th><th>Change</th><th class="hide-sm">As of</th></tr>${rows.map(x => `<tr class="click" onclick="nav('#/chart/${encodeURIComponent(x.t)}')"><td>${tkLink(x.t)}<span class="nm">${esc(nameOf(x.t))}</span></td><td class="txt l"><span class="badge ${x.kind === 'post' ? 'b-DRIFT' : 'b-ADD'}">${x.kind === 'post' ? 'After hours' : 'Pre-market'}</span></td><td>${fmt.p(x.base)}</td><td><b>${fmt.p(x.p)}</b></td><td class="${cls(x.ch)}">${fmt.pct(x.ch)}</td><td class="hide-sm muted">${new Date(x.ts * 1000).toLocaleString('en-US', { weekday: 'short', hour: 'numeric', minute: '2-digit' })}</td></tr>`).join('')}</table></div><p class="tiny muted">Yahoo extended-hours trades, recorded every 15 min from 4am to 8pm ET on weekdays. Thin trading — prices can jump on small volume.</p>` : '<p class="muted small">No pre-market or after-hours trades recorded yet for this list. The board updates every 15 minutes from 4am–8pm ET on weekdays.</p>';
+    box.innerHTML = rows.length ? `<div class="tbl-wrap"><table class="t"><tr><th class="l">Ticker</th><th class="l">Session</th><th>Close</th><th>Extended</th><th>Change</th><th class="hide-sm">As of</th></tr>${rows.map(x => `<tr class="click" onclick="nav('#/chart/${encodeURIComponent(x.t)}')"><td>${tkLink(x.t)}<span class="nm">${esc(nameOf(x.t))}</span></td><td class="txt l"><span class="badge ${x.kind === 'post' ? 'b-DRIFT' : 'b-ADD'}">${x.kind === 'post' ? 'After hours' : 'Pre-market'}</span></td><td>${fmt.p(x.base)}</td><td><b>${fmt.p(x.p)}</b></td><td class="${cls(x.ch)}">${fmt.pct(x.ch)}</td><td class="hide-sm muted">${fmtTZ(x.ts * 1000, { weekday: 'short', hour: 'numeric', minute: '2-digit' })}</td></tr>`).join('')}</table></div><p class="tiny muted">Yahoo extended-hours trades, recorded every 15 min from ${etClock(240, false)} to ${etClock(1200)} on weekdays. Thin trading — prices can jump on small volume.</p>` : `<p class="muted small">No pre-market or after-hours trades recorded yet for this list. The board updates every 15 minutes from ${etClock(240, false)}–${etClock(1200)} on weekdays.</p>`;
   };
   const hyper = async () => {
     let main0, rest, dexs, src = 'live';
@@ -1187,7 +1199,7 @@ async function vFunds(t) {
   fundCalYears(t, m);
   if ($('#fTrack')) $('#fTrack').onclick = () => { WS.holdingsTrack.push(t); saveWS(); toast(GH.ok() ? 'Tracking — holdings arrive after the next morning run' : 'Added. Turn on GitHub sync in Settings so the data robot picks it up.'); vFunds(t); };
   const s = await prices(t);
-  if (s) new Chart($('#fChart')).set({ log: true, x: s.d.slice(-1260), series: [{ name: t, y: s.ac.slice(-1260), type: 'area' }], yfmt: v => v.toFixed(0) });
+  if (s) new Chart($('#fChart')).set({ log: true, x: s.d.slice(periodStart(s.d, 'y5')), series: [{ name: t, y: s.ac.slice(periodStart(s.d, 'y5')), type: 'area' }], yfmt: v => v.toFixed(0) });
   const fh = await holdingsOf(t);
   fundDeep(t, fh);
   $('#fAlert').onclick = () => { if ((WS.alerts || []).some(a => a.type === 'holdings' && a.t === t)) return toast('Already alerting on ' + t); addAlert({ type: 'holdings', t, v: 0.25 }); if (!isTracked) { WS.holdingsTrack.push(t); saveWS(); } };
@@ -1278,7 +1290,7 @@ function vSettings() {
     <p class="tiny muted">Your models and watchlists live in three places: this device, your GitHub repo (every save is a permanent, dated version in its history), and the rolling version list below. Syncing merges the two devices item by item, so an edit on one never wipes out an edit on the other.</p>
     <details><summary class="small">Version history on this device (${(LS.get('dmwp:wshist', [])).length})</summary><table class="t small">${LS.get('dmwp:wshist', []).slice().reverse().map((h, i, arr) => `<tr><td class="txt l">${esc(new Date(h.at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }))}</td><td class="txt l muted">${esc(h.label)}</td><td class="txt l">${h.data.models.length} models · ${h.data.watchlists.length} lists</td><td><button class="btn sm" data-restore="${arr.length - 1 - i}">Restore</button></td></tr>`).join('')}</table></details>
     ${GH.ok() ? `<p class="tiny muted">Older versions: <a href="https://github.com/${esc(g.owner)}/${esc(g.repo)}/commits/${esc(g.branch || 'main')}/config/workspace.json" target="_blank" rel="noopener">every saved copy on GitHub →</a></p>` : ''}</div>
-  <div class="card"><h2>Appearance &amp; backup</h2><div class="row"><div class="seg" id="sTheme">${[['light', 'Light (brand)'], ['dark', 'Terminal (dark)']].map(([k, l]) => `<button data-k="${k}" class="${WS.settings.theme === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>
+  <div class="card"><h2>Appearance &amp; backup</h2><div class="row" style="margin-bottom:10px;align-items:center"><label class="small muted">Time zone for times shown</label><select class="in sm" id="sTz">${[['auto', `This device (${Intl.DateTimeFormat().resolvedOptions().timeZone || '?'})`], ['America/New_York', 'Eastern — market time'], ['America/Chicago', 'Central'], ['America/Denver', 'Mountain'], ['America/Phoenix', 'Arizona'], ['America/Los_Angeles', 'Pacific'], ['America/Anchorage', 'Alaska'], ['Pacific/Honolulu', 'Hawaii'], ['UTC', 'UTC']].map(([k, l]) => `<option value="${k}" ${LS.get('dmwp:tz', 'auto') === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select><span class="tiny muted">Chart times, quote stamps and session hours. Saved on this device. Market logic (sessions, closes) always runs on exchange time.</span></div><div class="row"><div class="seg" id="sTheme">${[['light', 'Light (brand)'], ['dark', 'Terminal (dark)']].map(([k, l]) => `<button data-k="${k}" class="${WS.settings.theme === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>
     <div class="row" style="margin-top:10px"><button class="btn" id="sExp">Back up to file</button><label class="btn">Restore from file<input type="file" id="sImp" accept=".json" hidden></label><button class="btn danger" id="sReset">Reset to samples</button></div></div>
   </div><div>
   <div class="card"><h2>Data status</h2><table class="t small"><tr><td class="txt">Mode</td><td class="txt l"><b>${D.mode === 'demo' ? 'Demo (synthetic data)' : 'Live (GitHub data robot)'}</b></td></tr>
@@ -1315,6 +1327,7 @@ function vSettings() {
     el.innerHTML += WSX.persisted === false ? '<br><span class="tiny muted">Tip: on iPhone, Share → Add to Home Screen so Safari never clears this app\'s storage.</span>' : ''; };
   safe();
   $$('[data-restore]').forEach(b => b.onclick = async () => { const h = LS.get('dmwp:wshist', [])[+b.dataset.restore]; if (h && await sure(`Restore the version from ${new Date(h.at).toLocaleString()}? Your current version is saved to the history first.`)) { WSX.restore(h.data); toast('Restored'); vSettings(); } });
+  $('#sTz').onchange = e => { LS.set('dmwp:tz', e.target.value); toast('Time zone saved — reloading'); setTimeout(() => location.reload(), 400); };
   $$('#sTheme button').forEach(b => b.onclick = () => { WS.settings.theme = b.dataset.k; saveWS(false); applyTheme(); vSettings(); });
   $('#sExp').onclick = () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(GH.payload(), null, 1)], { type: 'application/json' })); a.download = 'dmwp-research-workspace.json'; a.click(); };
   $('#sImp').onchange = async e => { try { const js = JSON.parse(await e.target.files[0].text()); if (!Array.isArray(js.models) || !Array.isArray(js.watchlists)) throw 0; WSX.restore(js); toast('Imported — previous version kept in history'); vSettings(); } catch (err) { toast('Could not read that file'); } };

@@ -317,8 +317,8 @@ const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct
 function xLabel(x, cfg, n, full) {
   if (x === undefined) return '';
   if (cfg.intraday) {
-    const d = new Date(x * 1000); const t = d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: 'America/New_York' });
-    const day = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'America/New_York' });
+    const d = new Date(x * 1000); const t = d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: TZ() });
+    const day = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: TZ() });
     return full ? `${day} ${t}` : (cfg.days > 1 ? day : t);
   }
   const [y, m, d] = x.split('-'); const mo = MON[+m - 1];

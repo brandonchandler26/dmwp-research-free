@@ -11,6 +11,27 @@ const LS = {
   get(k, d) { try { const v = localStorage.getItem(LSK(k)); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
   set(k, v) { try { localStorage.setItem(LSK(k), JSON.stringify(v)); return true; } catch (e) { return false; } }
 };
+/* ---- time zone for displayed times (Settings → Time zone; default = this device's zone). Market logic stays on ET. ---- */
+const TZ = () => { const z = LS.get('dmwp:tz', 'auto'); return z && z !== 'auto' ? z : (Intl.DateTimeFormat().resolvedOptions().timeZone || 'America/New_York'); };
+function tzAbbr(d = new Date()) {
+  const n = (new Intl.DateTimeFormat('en-US', { timeZone: TZ(), timeZoneName: 'short' }).formatToParts(d).find(p => p.type === 'timeZoneName') || {}).value || '';
+  return /^[ECMPAH][SD]T$/.test(n) ? n[0] + 'T' : /^HST$|^AKST$|^AKDT$/.test(n) ? n.replace(/[SD]T$/, 'T') : n;   // CST/CDT → CT
+}
+const ETF_FMT = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+function etParts(ts) { const o = {}; ETF_FMT.formatToParts(new Date(ts * 1000)).forEach(p => o[p.type] = p.value); return { date: `${o.year}-${o.month}-${o.day}`, min: +o.hour * 60 + +o.minute }; }
+/* the instant (ms) of an ET wall-clock time: `min` minutes after midnight ET on `ymd` (default: today in ET) */
+function etInstant(min, ymd) {
+  ymd = ymd || etParts(Date.now() / 1000).date; const [y, m, d] = ymd.split('-').map(Number);
+  const guess = Date.UTC(y, m - 1, d, Math.floor(min / 60), min % 60), p = etParts(guess / 1000), [py, pm, pd] = p.date.split('-').map(Number);
+  return guess + (guess - Date.UTC(py, pm - 1, pd, Math.floor(p.min / 60), p.min % 60));
+}
+/* an ET market time shown in the chosen zone, e.g. etClock(570) → "8:30 am CT" */
+function etClock(min, zone = true) { const d = new Date(etInstant(min)); const s = d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: TZ() }).replace(/:00 /, ' ').replace(' AM', ' am').replace(' PM', ' pm'); return zone ? s + ' ' + tzAbbr(d) : s; }
+/* a timestamp (ms) in the chosen zone */
+/* times formatted without an explicit zone follow the setting too (only matters when it differs from the device) */
+(() => { for (const k of ['toLocaleString', 'toLocaleTimeString']) { const f = Date.prototype[k]; Date.prototype[k] = function (loc, o) { if (LS.get('dmwp:tz', 'auto') !== 'auto' && !(o && o.timeZone)) o = Object.assign({}, o || {}, { timeZone: TZ() }); return f.call(this, loc, o); }; } })();
+const fmtTZ = (ms, opts) => new Date(ms).toLocaleString('en-US', Object.assign({ timeZone: TZ() }, opts));
+
 const isNum = v => typeof v === 'number' && isFinite(v);
 const fmt = {
   p(v, d = 2) { return isNum(v) ? v.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d }) : '—'; },
@@ -342,10 +363,24 @@ async function intraday(t) {
   let s = null;
   if (D.mode === 'demo') s = Demo.intraday(t);
   else {
-    try { s = await getJSON(`data/intraday/${safeT(t)}.json`); } catch (e) { s = null; }
-    if (!s && GH.ok() && OD.known[t]) { try { s = await GH.raw(`data/intraday/${safeT(t)}.json`); } catch (e) { s = null; } }
+    for (let i = 0; i < 3 && !(s && s.ts && s.ts.length); i++) {   // retry blips (site redeploys); never cache a failure
+      if (i) await new Promise(r => setTimeout(r, 700 * i));
+      try { s = await getJSON(`data/intraday/${safeT(t)}.json`); } catch (e) { s = null; }
+      if (!s && GH.ok() && (OD.known[t] || D.universe.has(t))) { try { s = await GH.raw(`data/intraday/${safeT(t)}.json`); } catch (e) { s = null; } }
+      if (!D.universe.has(t) && !OD.known[t]) break;
+    }
+    if (!(s && s.ts && s.ts.length) && FMPX.on()) s = await intradayFMP(t).catch(() => null);   // live 5-minute bars from FMP
   }
-  return (D.intra[t] = s);
+  if (s && s.ts && s.ts.length) D.intra[t] = s;
+  return s && s.ts && s.ts.length ? s : null;
+}
+/* FMP 5-minute bars (dates come back as Eastern wall-clock time) → {ts, o, h, l, c, v}, oldest first */
+async function intradayFMP(t) {
+  const to = new Date().toISOString().slice(0, 10), from = new Date(Date.now() - 12 * 864e5).toISOString().slice(0, 10);
+  const r = await FMPX.get('historical-chart/5min', { symbol: t, from, to }, 120e3);
+  if (!Array.isArray(r) || !r.length) return null;
+  const rows = r.filter(b => b && b.date && isNum(b.close)).map(b => { const [dd, hm] = String(b.date).split(' '), [H, M] = (hm || '0:0').split(':').map(Number); return { ts: Math.round(etInstant(H * 60 + M, dd) / 1000), b }; }).sort((a, z) => a.ts - z.ts);
+  return { ts: rows.map(x => x.ts), o: rows.map(x => x.b.open), h: rows.map(x => x.b.high), l: rows.map(x => x.b.low), c: rows.map(x => x.b.close), v: rows.map(x => x.b.volume || 0), src: 'FMP live' };
 }
 function metaOf(t) { return D.meta[t] || {}; }
 /* list order for models and watchlists: names that start with numbers first, highest to lowest
@@ -810,19 +845,21 @@ const Ind = {
 const STATS = {};
 function retFrom(s, nBack) { const a = s.ac, n = a.length; if (n <= nBack) return null; return a[n - 1] / a[n - 1 - nBack] - 1; }
 function retSince(s, dateStr) { const i = s.d.findIndex(d => d > dateStr); if (i <= 0) return null; return s.ac[s.ac.length - 1] / s.ac[i - 1] - 1; }
-function annRet(s, years) { const n = Math.round(252 * years); const r = retFrom(s, n); return r === null ? null : Math.pow(1 + r, 1 / years) - 1; }
+function annRet(s, years) { const r = retP(s, 'y' + years); return r === null ? null : Math.pow(1 + r, 1 / years) - 1; }
+/* return over a calendar period ('m1', 'y3', …): from the close on/before the same date back, like the return tables; null without full history */
+function retP(s, p) { const n = s.ac.length; if (n < 2 || !periodFull(s.d, p)) return null; const i = periodStart(s.d, p); return i < n - 1 ? s.ac[n - 1] / s.ac[i] - 1 : null; }
 async function tickerStats(t) {
   if (STATS[t]) return STATS[t];
   const s = await prices(t); if (!s || s.c.length < 2) return (STATS[t] = null);
   const n = s.c.length, y = new Date().getFullYear();
   const s50 = Ind.sma(s.c, 50), s200 = Ind.sma(s.c, 200), rsi = Ind.rsi(s.c, 14);
   const last = s.c[n - 1];
-  const yr = s.c.slice(-252);
+  const yr = s.c.slice(Math.min(n - 1, periodStart(s.d, 'y1') + 1));   // 52 weeks = the calendar year back
   return (STATS[t] = {
-    last, prev: s.c[n - 2], d1: s.ac[n - 1] / s.ac[n - 2] - 1, w1: retFrom(s, 5), m1: retFrom(s, 21), m3: retFrom(s, 63), m6: retFrom(s, 126),
-    ytd: retSince(s, `${y - 1}-12-31`), y1: retFrom(s, 252), y3: annRet(s, 3), y5: annRet(s, 5), y10: annRet(s, 10),
+    last, prev: s.c[n - 2], d1: s.ac[n - 1] / s.ac[n - 2] - 1, w1: retFrom(s, 5), m1: retP(s, 'm1'), m3: retP(s, 'm3'), m6: retP(s, 'm6'),
+    ytd: retSince(s, `${y - 1}-12-31`), y1: retP(s, 'y1'), y3: annRet(s, 3), y5: annRet(s, 5), y10: annRet(s, 10),
     sma50: s50[n - 1], sma200: s200[n - 1], rsi: rsi[n - 1], hi52: Math.max(...yr), lo52: Math.min(...yr),
-    avgVol: s.v.slice(-63).reduce((a, b) => a + b, 0) / Math.min(63, n), first: s.d[0], lastDate: s.d[n - 1], spark: s.c.slice(-63)
+    avgVol: s.v.slice(-63).reduce((a, b) => a + b, 0) / Math.min(63, n), first: s.d[0], lastDate: s.d[n - 1], spark: s.c.slice(periodStart(s.d, 'm3'))
   });
 }
 function sparkSVG(a, w = 90, h = 26) {
