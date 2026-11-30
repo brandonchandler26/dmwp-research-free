@@ -3,9 +3,13 @@
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const EDITION = /*EDITION*/'full';
+/* Storage is per web address, and both editions are served from the same github.io address: the free edition keeps
+   everything (keys, settings, models) under its own prefix so it never sees the full edition's keys or data. */
+const LSK = k => EDITION === 'free' && k.startsWith('dmwp:') ? 'rt:' + k.slice(5) : k;
 const LS = {
-  get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
-  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } }
+  get(k, d) { try { const v = localStorage.getItem(LSK(k)); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem(LSK(k), JSON.stringify(v)); return true; } catch (e) { return false; } }
 };
 const isNum = v => typeof v === 'number' && isFinite(v);
 const fmt = {
@@ -266,7 +270,6 @@ GH.autoPush = debounce(() => { syncDot(); if (GH.ok() && WS.settings.gh.auto) GH
 
 /* ---------- Data layer ---------- */
 const D = { mode: null, meta: {}, universe: new Set(), cache: {}, intra: {}, quotes: {}, qboard: null, hold: {}, chg: {}, feed: null, status: {}, yields: null, hindex: {} };
-const EDITION = /*EDITION*/'full';
 /* Free edition: each person's robot writes data into their OWN (private) GitHub repo with their own API keys, and the app
    reads it from there with their GitHub token. The shared app page carries no data at all. */
 const dataRepo = () => { const g = (WS.settings || {}).gh || {}; return EDITION === 'free' && g.owner && g.repo && g.token ? g : null; };
