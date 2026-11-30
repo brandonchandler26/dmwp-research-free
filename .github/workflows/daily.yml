@@ -11,7 +11,7 @@ on:
         type: boolean
         default: false
   push:
-    paths: ["config/**"]       # re-run when you add tickers/models
+    paths: ["config/**", "!config/workspace.json"]   # re-run when robot settings change; app saves (watchlists/models) don't — new tickers load on demand
 
 concurrency:
   group: robot-daily

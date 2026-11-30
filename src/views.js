@@ -199,7 +199,9 @@ async function drawMain(t, S) {
   let full;
   if (!intra) {
     const s = await prices(t);
-    if (!s) { const box = $('#chart'); box.classList.remove('chartbox'); loadPanel(box, [t], () => vChart(t)); return; }
+    if (!s) { const box = $('#chart'); box.classList.remove('chartbox');
+      if (!pending(t)) { box.innerHTML = `<div class="notice warn">Couldn't load the price history for ${esc(t)} just now (connection hiccup or the site was updating). <button class="btn sm" id="chRetry">Try again</button></div>`; $('#chRetry').onclick = () => vChart(t); return; }
+      loadPanel(box, [t], () => vChart(t)); return; }
     full = s;
     x = s.d; o = s.o; h = s.h; l = s.l; c = s.c; v = s.v;
     // Total-return basis: scale every bar by its dividend-adjustment factor (ac/c), the way "adjusted" charts do

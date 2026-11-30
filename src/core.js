@@ -324,11 +324,17 @@ async function prices(t) {
   let s = null;
   if (D.mode === 'demo') s = Demo.prices(t);
   else {
-    try { s = await getJSON(`data/prices/${safeT(t)}.json`); } catch (e) { s = null; }
-    if (!s && GH.ok() && OD.known[t]) { try { s = await GH.raw(`data/prices/${safeT(t)}.json`); } catch (e) { s = null; } }
+    // a tracked ticker whose file fails to load is usually a network blip or a site redeploy: retry before giving up
+    for (let i = 0; i < 3 && !s; i++) {
+      if (i) await new Promise(r => setTimeout(r, 700 * i));
+      try { s = await getJSON(`data/prices/${safeT(t)}.json`); } catch (e) { s = null; }
+      if (!s && GH.ok() && (OD.known[t] || D.universe.has(t))) { try { s = await GH.raw(`data/prices/${safeT(t)}.json`); } catch (e) { s = null; } }
+      if (!D.universe.has(t) && !OD.known[t]) break;   // unknown symbol: no point retrying
+    }
   }
-  D.cache[t] = prep(s);
-  return D.cache[t];
+  const out = prep(s);
+  if (out) D.cache[t] = out;   // never remember a failure — the next view tries again
+  return out;
 }
 async function intraday(t) {
   t = t.toUpperCase();
