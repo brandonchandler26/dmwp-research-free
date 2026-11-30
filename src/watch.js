@@ -317,7 +317,7 @@ async function vWatch() {
   ${MW.length ? `<div class="row" style="margin-bottom:10px;align-items:center"><span class="tiny muted" style="margin-right:2px">Models</span>${MW.map(w => `<span class="chip ${w.id === cur ? 'on' : ''}" data-id="${esc(w.id)}">◧ ${esc(w.name)} <span class="muted">${w.tickers.length}</span></span>`).join('')}</div>` : ''}
   ${wl ? `<div class="card">
     <div class="row wl-bar">
-      <label class="small muted">View</label><select class="in sm" id="wlView">${WV.all().map(v => `<option value="${esc(v.id)}" ${v.id === view.id ? 'selected' : ''}>${esc(v.name)}${v.builtin && (WS.wlViews || []).some(m => m.id === v.id) ? ' (edited)' : ''}</option>`).join('')}</select>
+      <label class="small muted">View</label><select class="in sm" id="wlView">${WV.all().map(v => `<option value="${esc(v.id)}" ${v.id === view.id ? 'selected' : ''}>${esc(v.name)}${v.builtin && (WS.wlViews || []).some(m => m.id === v.id) ? ' (edited)' : ''}</option>`).join('')}<option disabled>──────────</option><option value="__new">＋ Add a new view…</option></select>
       <button class="btn sm pri" id="wlCols">☰ Columns</button>
       <div class="seg sm" id="wlRet"><button data-r="tr" class="${view.ret !== 'pr' ? 'on' : ''}" title="Dividends reinvested">Total return</button><button data-r="pr" class="${view.ret === 'pr' ? 'on' : ''}" title="Price only">Price</button></div>
       <label class="small"><input type="checkbox" id="wlHeat" ${view.heat ? 'checked' : ''}> Heat map</label>
@@ -338,7 +338,13 @@ async function vWatch() {
     saveWS(); vWatch();
   };
   if (!wl.virtual) $('#wlAddBtn').onclick = add; if (!wl.virtual) $('#wlAdd').onkeydown = e => { if (e.key === 'Enter') add(); };
-  $('#wlView').onchange = e => { wl.view = e.target.value; persist(); vWatch(); };
+  $('#wlView').onchange = async e => {
+    if (e.target.value !== '__new') { wl.view = e.target.value; persist(); vWatch(); return; }
+    e.target.value = view.id;   // until a name is given
+    const n = await ask('Name for the new view (starts with the current columns — edit them next)', 'My view'); if (!n) return;
+    const nv = { id: 'u' + uid(), name: n.trim(), cols: [...view.cols], labels: { ...(view.labels || {}) }, ret: view.ret, heat: view.heat, sum: view.sum };
+    WV.save(nv); wl.view = nv.id; persist(); vWatch(); wlColumns(wl, WV.get(nv.id));
+  };
   $('#wlCols').onclick = () => wlColumns(wl, view);
   $$('#wlRet button').forEach(b => b.onclick = () => { view.ret = b.dataset.r; WV.save(view); vWatch(); });
   $('#wlHeat').onchange = e => { view.heat = e.target.checked; WV.save(view); draw(); };
