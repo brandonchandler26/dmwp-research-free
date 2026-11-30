@@ -342,6 +342,16 @@ async function intraday(t) {
   return (D.intra[t] = s);
 }
 function metaOf(t) { return D.meta[t] || {}; }
+/* list order for models and watchlists: names that start with numbers first, highest to lowest
+   (100% … before 80/20 … before 60/40; 80/20 before 80/10), then A→Z; ties broken naturally (case-insensitive) */
+function leadNums(s) { const m = String(s || '').trim().match(/^(\d+(?:\.\d+)?)((?:\s*[\/-]\s*\d+(?:\.\d+)?)*)\s*%?/); if (!m) return null; return { n: (m[1] + m[2]).split(/[\/-]/).map(x => parseFloat(x)), rest: String(s).trim().slice(m[0].length).trim() }; }
+function byName(a, b) {
+  const A = leadNums(a), B = leadNums(b);
+  if (A && !B) return -1; if (!A && B) return 1;
+  if (A && B) { for (let i = 0; i < Math.max(A.n.length, B.n.length); i++) { const x = A.n[i] ?? -1, y = B.n[i] ?? -1; if (x !== y) return y - x; } return A.rest.localeCompare(B.rest, undefined, { numeric: true, sensitivity: 'base' }); }
+  return String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: 'base' });
+}
+const modelsSorted = () => [...(WS.models || [])].sort((a, b) => byName(a.name, b.name));
 function nameOf(t) { if (t && t.startsWith('@')) { const m = modelByRef(t); return m ? 'Model: ' + m.name : 'Unknown model'; } const m = metaOf(t); return m.name || m.short || (t === 'CASH' ? 'Cash' : ''); }
 function typeOf(t) { if (t.startsWith('@')) return 'MODEL'; const m = metaOf(t); if (t.startsWith('^')) return 'INDEX'; return m.type || (/^[A-Z]{4}X$/.test(t) ? 'MUTUALFUND' : 'ETF'); }
 /* fill in name/type for tickers the robot's meta file doesn't cover yet (loaded on demand earlier, or brand new):

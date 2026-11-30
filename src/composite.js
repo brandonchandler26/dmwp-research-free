@@ -45,10 +45,10 @@ function compositeEditor(box, m) {
 
 /* builder page: #/models/composite */
 function vCompositeBuilder() {
-  const plain = WS.models.filter(m => !isComp(m));
+  const plain = modelsSorted().filter(m => !isComp(m));
   const guess = re => (plain.find(m => re.test(m.name)) || {}).id;
   const S = Object.assign({ eq: guess(/equit|stock|growth|100/i) || (plain[0] || {}).id, fi: guess(/fixed|bond|income/i) || (plain[1] || {}).id, mixes: [100, 80, 70, 60, 50], custom: '', cash: 0.5, cashTk: 'CASH', tpl: 'DMWP {E}/{F}', reb: '', fee: '', feeFreq: '', auto: true }, LS.get('dmwp:compb', {}));
-  const sets = {}; WS.models.filter(isComp).forEach(m => { const k = m.comp.map(p => p.ref).sort().join('+'); (sets[k] = sets[k] || []).push(m); });
+  const sets = {}; modelsSorted().filter(isComp).forEach(m => { const k = m.comp.map(p => p.ref).sort().join('+'); (sets[k] = sets[k] || []).push(m); });
   main().innerHTML = `<a class="small muted" href="#/models">← Models</a><h1>Composite model builder</h1>
   <p class="small muted" style="max-width:760px">Pick your equity model and your fixed-income model, tick the mixes you run, and the builder creates (or updates) one model per mix — e.g. <b>60/40</b> = 60% of every equity holding + 40% of every bond holding. From then on you only maintain the two base models: every composite re-weights itself the moment you save a change, keeps the dated allocation history for back-tests, and logs the update in its change log.</p>
   <div class="card"><div class="grid g2"><div><label class="small muted">Equity model</label><select class="in" id="cbEq" style="width:100%">${plain.map(m => `<option value="${m.id}" ${m.id === S.eq ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select></div>

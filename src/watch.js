@@ -313,8 +313,9 @@ async function vWatch() {
   const bench = WS.settings.wlBench || 'SPY';
   const route = location.hash;
   main().innerHTML = `<div class="row between"><h1>Watchlists</h1><div class="row"><button class="btn sm" id="wlNew">+ New list</button>${wl && !wl.virtual ? `<button class="btn sm" id="wlRen">Rename</button><button class="btn sm danger" id="wlDel">Delete</button>` : ''}${wl && wl.virtual ? '<button class="btn sm" id="wlCopy">Copy as my own list</button>' : ''}</div></div>
-  <div class="row" style="margin-bottom:6px">${WS.watchlists.map(w => `<span class="chip ${w.id === cur ? 'on' : ''}" data-id="${w.id}">${esc(w.name)} <span class="muted">${w.tickers.length}</span></span>`).join('')}</div>
-  ${MW.length ? `<div class="row" style="margin-bottom:10px;align-items:center"><span class="tiny muted" style="margin-right:2px">Models</span>${MW.map(w => `<span class="chip ${w.id === cur ? 'on' : ''}" data-id="${esc(w.id)}">◧ ${esc(w.name)} <span class="muted">${w.tickers.length}</span></span>`).join('')}</div>` : ''}
+  <div class="row" style="margin-bottom:10px;align-items:center;flex-wrap:nowrap"><label class="small muted" style="white-space:nowrap">List</label><select class="in" id="wlPick" style="flex:1;min-width:0;max-width:560px;font-weight:600">
+    <optgroup label="My watchlists">${[...WS.watchlists].sort((a, b) => byName(a.name, b.name)).map(w => `<option value="${esc(w.id)}" ${w.id === cur ? 'selected' : ''}>${esc(w.name)} (${w.tickers.length})</option>`).join('')}</optgroup>
+    ${MW.length ? `<optgroup label="Models">${[...MW].sort((a, b) => byName(a.name, b.name)).map(w => `<option value="${esc(w.id)}" ${w.id === cur ? 'selected' : ''}>◧ ${esc(w.name)} (${w.tickers.length})</option>`).join('')}</optgroup>` : ''}</select></div>
   ${wl ? `<div class="card">
     <div class="row wl-bar">
       <label class="small muted">View</label><select class="in sm" id="wlView">${WV.all().map(v => `<option value="${esc(v.id)}" ${v.id === view.id ? 'selected' : ''}>${esc(v.name)}${v.builtin && (WS.wlViews || []).some(m => m.id === v.id) ? ' (edited)' : ''}</option>`).join('')}<option disabled>──────────</option><option value="__new">＋ Add a new view…</option></select>
@@ -326,7 +327,7 @@ async function vWatch() {
     ${wl && wl.virtual ? `<p class="small" style="margin:8px 0">Holdings of the model <a href="#/models/${esc(wl.model.id)}"><b>${esc(wl.model.name)}</b></a>${wl.model.comp && wl.model.comp.length ? ' (looked through to the underlying funds)' : ''}, updated automatically when the model changes. Edit holdings in the model; the Model weight column shows each target weight.</p>` : `<div class="row" style="margin:8px 0"><input class="in" id="wlAdd" placeholder="Add tickers: AAPL, VTI, FXAIX" style="flex:1;min-width:180px;text-transform:uppercase"><button class="btn pri" id="wlAddBtn">Add</button><label class="small" style="white-space:nowrap"><input type="checkbox" id="wlMassOn"> Mass upload tickers</label></div><div id="wlMass"></div>`}
     <div class="tbl-wrap wl-wrap"><table class="t wl" id="wlT"><tr><td class="muted">Calculating…</td></tr></table></div>
     <div class="tiny muted" style="margin-top:8px" id="wlNote"></div></div>` : '<p>No watchlists yet.</p>'}`;
-  $$('.chip[data-id]').forEach(c => c.onclick = () => { LS.set('dmwp:wl', c.dataset.id); vWatch(); });
+  $('#wlPick').onchange = e => { LS.set('dmwp:wl', e.target.value); vWatch(); };
   $('#wlNew').onclick = async () => { const n = await ask('New watchlist name'); if (!n) return; const w = { id: uid(), name: n, tickers: [], view: wl ? wl.view : 'v_over' }; WS.watchlists.push(w); saveWS(); LS.set('dmwp:wl', w.id); vWatch(); };
   if (!wl) return;
   if (wl.virtual) $('#wlCopy').onclick = async () => { const n = await ask('Name for the copy', wl.name); if (!n) return; const w = { id: uid(), name: n, tickers: [...wl.tickers], view: wl.view, notes: JSON.parse(JSON.stringify(wl.notes || {})) }; WS.watchlists.push(w); saveWS(); LS.set('dmwp:wl', w.id); vWatch(); };
