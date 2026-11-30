@@ -203,7 +203,7 @@ const GH = {
   async req(path, opts = {}) {
     const g = WS.settings.gh;
     const url = `https://api.github.com/repos/${g.owner}/${g.repo}/contents/${path}` + (opts.method ? '' : `?ref=${g.branch || 'main'}`);
-    const r = await fetch(url, { ...opts, headers: { Authorization: `Bearer ${g.token}`, Accept: 'application/vnd.github+json', 'Content-Type': 'application/json' } });
+    const r = await fetch(url, { cache: 'no-store', ...opts, headers: { Authorization: `Bearer ${g.token}`, Accept: 'application/vnd.github+json', 'Content-Type': 'application/json' } });
     if (r.status === 404) return null;
     if (!r.ok) throw new Error(r.status === 401 || r.status === 403 ? GH.why(r.status) : `GitHub ${r.status}`);
     return r.json();
@@ -261,7 +261,7 @@ const GH = {
   // push = fetch latest, merge, then write with the exact version we merged against (retries on a race)
   async push(silent) {
     if (!GH.ok()) return;
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; attempt < 5; attempt++) {
       try {
         const cur = await GH.req('config/workspace.json');
         if (cur && cur.sha !== GH.sha) { WSX.merge(GH.decode(cur)); LS.set('dmwp:ws', WS); }
@@ -272,7 +272,7 @@ const GH = {
         if (!silent) toast('Saved to GitHub');
         return true;
       } catch (e) {
-        if (/409|422/.test(e.message) && attempt < 2) continue;   // someone else saved in between — re-merge and retry
+        if (/409|422/.test(e.message) && attempt < 4) { await new Promise(r => setTimeout(r, 400 * (attempt + 1) + Math.random() * 400)); continue; }   // the branch moved in between (robot commit or other device) — re-read, re-merge, retry
         GH.lastErr = e.message; syncDot();
         toast('⚠ Not backed up to GitHub yet (' + e.message + ') — saved on this device; will retry');
         setTimeout(() => GH.autoPush(), 60e3);
