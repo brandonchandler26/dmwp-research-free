@@ -223,9 +223,11 @@ class Chart {
     const cssv = n => getComputedStyle(this.el).getPropertyValue(n).trim();
     const L = this.L, cfg = this.cfg; if (!L) return;
     const g = this.co.getContext('2d'); g.clearRect(0, 0, L.W, L.H);
-    let i = L.n - 1;
+    // last bar with data (1D charts carry blank slots out to the close; never point the readout at an empty one)
+    let lastReal = L.n - 1; { const y0 = L.S && L.S[0] && L.S[0].y; if (y0) while (lastReal > 0 && (y0[lastReal] === null || y0[lastReal] === undefined)) lastReal--; }
+    let i = lastReal;
     if (px !== null && px !== undefined) {
-      i = Math.max(0, Math.min(L.n - 1, Math.floor((px - L.padL) / L.step)));
+      i = Math.max(0, Math.min(lastReal, Math.floor((px - L.padL) / L.step)));
       const x = L.X(i);
       g.strokeStyle = cssv('--muted'); g.globalAlpha = .6; g.setLineDash([3, 3]);
       g.beginPath(); g.moveTo(x, L.padT); g.lineTo(x, L.H - L.axisH); g.stroke();

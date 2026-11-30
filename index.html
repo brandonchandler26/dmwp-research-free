@@ -2352,9 +2352,11 @@ class Chart {
     const cssv = n => getComputedStyle(this.el).getPropertyValue(n).trim();
     const L = this.L, cfg = this.cfg; if (!L) return;
     const g = this.co.getContext('2d'); g.clearRect(0, 0, L.W, L.H);
-    let i = L.n - 1;
+    // last bar with data (1D charts carry blank slots out to the close; never point the readout at an empty one)
+    let lastReal = L.n - 1; { const y0 = L.S && L.S[0] && L.S[0].y; if (y0) while (lastReal > 0 && (y0[lastReal] === null || y0[lastReal] === undefined)) lastReal--; }
+    let i = lastReal;
     if (px !== null && px !== undefined) {
-      i = Math.max(0, Math.min(L.n - 1, Math.floor((px - L.padL) / L.step)));
+      i = Math.max(0, Math.min(lastReal, Math.floor((px - L.padL) / L.step)));
       const x = L.X(i);
       g.strokeStyle = cssv('--muted'); g.globalAlpha = .6; g.setLineDash([3, 3]);
       g.beginPath(); g.moveTo(x, L.padT); g.lineTo(x, L.H - L.axisH); g.stroke();
@@ -2631,11 +2633,32 @@ function aggregateBars(x, o, h, l, c, v, i0, per) {
   }
   return R;
 }
+/* ---- 1D = one trading session, open to close ----
+   Stocks, ETFs, indexes: 9:30 am–4:00 pm ET (1:00 pm on early-close days). Futures (=F): CME session, 6:00 pm ET the
+   evening before → 5:00 pm ET. Before the open, the last full session shows. While a session is live, empty slots run
+   to the close so the day fills in left to right. Anything else (FX, crypto) keeps the calendar-day view. */
+const ETF_FMT = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+function etParts(ts) { const o = {}; ETF_FMT.formatToParts(new Date(ts * 1000)).forEach(p => o[p.type] = p.value); return { date: `${o.year}-${o.month}-${o.day}`, min: +o.hour * 60 + +o.minute }; }
+function addDays(ymd, k) { const d = new Date(ymd + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + k); return d.toISOString().slice(0, 10); }
+function earlyCloseMin(ymd) {   // NYSE 1:00 pm closes: day after Thanksgiving, Christmas Eve, July 3 (weekdays)
+  const d = new Date(ymd + 'T12:00:00Z'), y = d.getUTCFullYear(), m = d.getUTCMonth() + 1, day = d.getUTCDate(), wd = d.getUTCDay();
+  if (wd === 0 || wd === 6) return null;
+  const nov1 = new Date(Date.UTC(y, 10, 1)).getUTCDay(), thanks = 1 + ((4 - nov1 + 7) % 7) + 21;
+  if (m === 11 && day === thanks + 1) return 780;
+  if (m === 12 && day === 24) return 780;
+  if (m === 7 && day === 3) return 780;
+  return null;
+}
+function sessionOf(t, ts) {   // {key, open, close} in ET minutes relative to the key date (futures open is negative = evening before)
+  const e = etParts(ts);
+  if (/=F$/.test(t)) return { key: e.min >= 1080 ? addDays(e.date, 1) : e.date, open: -360, close: 1020, rel: e.min >= 1080 ? e.min - 1440 : e.min };
+  return { key: e.date, open: 570, close: earlyCloseMin(e.date) || 960, rel: e.min };
+}
 async function drawMain(t, S) {
   const rk = RANGES.find(r => r[0] === S.range)[1];
   const cmp = (S.cmpList || []).filter(x => x && x !== t).slice(0, 6);
   const C = S.colors;
-  let x, o, h, l, c, v, intra = false, days = 1, note = '', intraStart = 0;
+  let x, o, h, l, c, v, intra = false, days = 1, note = '', intraStart = 0, S1D = null;
   if (typeof rk === 'string' && rk[0] === 'i') {
     const s = await intraday(t);
     if (s && s.ts.length) {
@@ -2645,9 +2668,22 @@ async function drawMain(t, S) {
       const uniq = [...new Set(s.ts.map(dkey))]; const firstShown = uniq.slice(-days)[0];
       x = s.ts.slice(); o = s.o.slice(); h = s.h.slice(); l = s.l.slice(); c = s.c.slice(); v = s.v.slice();
       intraStart = x.findIndex(ts => dkey(ts) === firstShown);
+      const tp1 = /=F$/.test(t) ? 'FUT' : /-USD$|=X$|\.NYB$/.test(t) ? null : 'REG';
+      if (days === 1 && tp1) {
+        // keep earlier bars (indicator warm-up) + the latest session's in-session bars; drop anything after it (e.g. today's pre-market)
+        const ss = x.map(ts => sessionOf(t, ts)), inS = i => ss[i].rel >= ss[i].open && ss[i].rel < ss[i].close;
+        let last = -1; for (let i = x.length - 1; i >= 0; i--) if (inS(i)) { last = i; break; }
+        if (last >= 0) {
+          const key = ss[last].key; let first = last; while (first > 0 && ss[first - 1].key === key && inS(first - 1)) first--;
+          const keep = [...Array(first).keys(), ...Array.from({ length: last - first + 1 }, (_, k) => first + k).filter(inS)];
+          [x, o, h, l, c, v] = [x, o, h, l, c, v].map(a => keep.map(i => a[i])); intraStart = first;
+          S1D = { key, close: ss[last].close, fut: tp1 === 'FUT' };
+        }
+      }
       // close the day on the official price: the closing auction print isn't in the 5-minute bars
       const q = D.quotes[t] || await Q.get(t);
-      if (q && q.ts > x[x.length - 1] + 60 && isNum(q.p)) { x.push(q.ts); o.push(c[c.length - 1]); h.push(Math.max(q.p, c[c.length - 1])); l.push(Math.min(q.p, c[c.length - 1])); c.push(q.p); v.push(0); }
+      const inWin = !S1D || (q && q.ts && (() => { const z = sessionOf(t, q.ts); return z.key === S1D.key && z.rel >= z.open && z.rel <= z.close + 20; })());
+      if (q && q.ts > x[x.length - 1] + 60 && isNum(q.p) && inWin) { x.push(q.ts); o.push(c[c.length - 1]); h.push(Math.max(q.p, c[c.length - 1])); l.push(Math.min(q.p, c[c.length - 1])); c.push(q.p); v.push(0); }
       if (uniq.length < days) note = `Only ${uniq.length} sessions of intraday bars stored so far. `;
       note += `5-minute bars${D.mode === 'demo' ? ' (demo)' : ', refreshed every 15 min'}.`;
     } else note = 'No intraday bars yet (they load during market hours). Showing 1 month.';
@@ -2674,7 +2710,15 @@ async function drawMain(t, S) {
   let idx, X, O, Hh, Lw, Cc, V;
   if (agg) { const A = aggregateBars(x, o, h, l, c, v, i0, agg); idx = A.end; X = A.x; O = A.o; Hh = A.h; Lw = A.l; Cc = A.c; V = A.v; note += (agg === 'W' ? 'Weekly' : 'Monthly') + (S.type === 'ohlc' ? ' bars' : ' candles') + ' at this range (indicators use daily data). '; }
   else { idx = Array.from({ length: n - i0 }, (_, k) => i0 + k); const sl = a => a.slice(i0); X = sl(x); O = sl(o); Hh = sl(h); Lw = sl(l); Cc = sl(c); V = sl(v); }
-  const pick = a => idx.map(i => a[i]);   // sample a full-length daily series at the shown bars
+  // 1D during a live session: blank 5-minute slots out to the close, so the axis spans the whole trading day
+  let PAD = 0;
+  if (S1D && X.length) {
+    const lastTs = X[X.length - 1], z = sessionOf(t, lastTs), today = etParts(Date.now() / 1000).date;
+    const live = S1D.key === today || (S1D.fut && S1D.key === addDays(today, 1));
+    if (live && z.rel < S1D.close - 5) { let ts = Math.floor(lastTs / 300) * 300 + 300; while (sessionOf(t, ts).rel < S1D.close && PAD < 300) { X.push(ts); O.push(null); Hh.push(null); Lw.push(null); Cc.push(null); V.push(0); ts += 300; PAD++; } }
+    note = (S1D.fut ? 'Futures session: 6:00 pm ET the evening before → 5:00 pm ET. ' : `Regular session: 9:30 am → ${S1D.close === 960 ? '4:00' : '1:00'} pm ET${S1D.close === 960 ? '' : ' (early close)'}. `) + (PAD ? '' : S1D.key !== today ? 'Showing the last full session. ' : '') + note;
+  }
+  const pick = a => [...idx.map(i => a[i]), ...Array(PAD).fill(null)];   // sample a full-length series at the shown bars (+ blank slots)
   const useLog = S.scale !== 'lin';
   const cfg = { x: X, intraday: intra, days, pct, agg, log: useLog, bg: '#FFFFFF', colors: { up: C.up, down: C.down },
     series: [{ name: t.replace('^', ''), o: O, h: Hh, l: Lw, c: Cc, y: Cc, type: pct ? 'line' : S.type, color: C.main, mp: intra ? Cc : pick(full.c), mt: intra ? null : pick(full.ac) }], overlays: [], bands: [], panes: [] };
@@ -2689,7 +2733,7 @@ async function drawMain(t, S) {
     cfg.overlays = [];
     for (const [k, ct] of cmp.entries()) {
       let y;
-      if (intra) { const s2 = await intraday(ct); if (!s2) continue; const mp = new Map(s2.ts.map((ts, i) => [ts, s2.c[i]])); let last = null; y = cfg.x.map(ts => { if (mp.has(ts)) last = mp.get(ts); return last; }); }
+      if (intra) { const s2 = await intraday(ct); if (!s2) continue; const mp = new Map(s2.ts.map((ts, i) => [ts, s2.c[i]])); let last = null; y = cfg.x.map((ts, k) => { if (k >= cfg.x.length - PAD) return null; if (mp.has(ts)) last = mp.get(ts); return last; }); }
       let yp = null, yt = null;
       if (!intra) { const s2 = await prices(ct); if (!s2) { note += `No data for ${ct} yet. `; OD.ensure([ct]).then(r => r.ok && location.hash.startsWith('#/chart') && drawMain(t, S)); continue; }
         const al = arr => { const mp = new Map(s2.d.map((d, i) => [d, arr[i]])); let last = null; return cfg.x.map(d => { if (mp.has(d)) last = mp.get(d); return last; }); };
