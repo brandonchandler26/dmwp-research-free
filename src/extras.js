@@ -16,7 +16,15 @@ async function indexReturns(el) {
     const o = await wlCalc(t, null).catch(() => null);
     if (!o) return `<tr><td class="txt l"><b>${esc(label)}</b> <span class="tiny muted">${esc(t.replace('^', ''))}</span></td><td colspan="${K.length + 3}" class="txt l muted small">Loads after the next daily data run</td></tr>`;
     const q = await Q.get(t).catch(() => null), L = wlLive(o, q), tr = basis !== 'Price', y0 = L.asOf.slice(0, 4) + '-01-01', m0 = +L.asOf.slice(5, 7);
-    const V = { d1: q && isNum(q.pct) ? q.pct : o.s.c[o.n - 1] / o.s.c[o.n - 2] - 1, wtd: L.ret(wd.monday(L.asOf), tr), mtd: L.ret(L.asOf.slice(0, 8) + '01', tr), qtd: L.ret(`${L.asOf.slice(0, 4)}-${String(m0 - (m0 - 1) % 3).padStart(2, '0')}-01`, tr), ytd: L.ret(y0, tr), y1: L.retBack(0, 1, tr), y3: L.ann(3, tr), y5: L.ann(5, tr), y10: L.ann(10, tr) };
+    // total-return rows: the day's move includes a dividend going ex that day (audit Dec 20, 2026: AGG showed −0.28% on its
+    // Dec 18 ex-date, the price change, while its total return was +0.09%)
+    let d1 = q && isNum(q.pct) ? q.pct : o.s.c[o.n - 1] / o.s.c[o.n - 2] - 1;
+    if (tr && proxy) {
+      const qd = q && q.ts ? new Date(q.ts * 1000).toLocaleDateString('en-CA', { timeZone: 'America/New_York' }) : null, last = o.s.d[o.n - 1];
+      if (!qd || qd <= last) d1 = o.s.ac[o.n - 1] / o.s.ac[o.n - 2] - 1;
+      else if (q && isNum(q.p) && isNum(q.pc) && q.pc) { const a = await cachedJSON(`data/actions/${safeT(t)}.json`).catch(() => null); const ex = ((a && a.divs) || []).filter(x => x[0] === qd).reduce((s2, x) => s2 + (+x[1] || 0), 0); d1 = (q.p + ex) / q.pc - 1; }
+    }
+    const V = { d1, wtd: L.ret(wd.monday(L.asOf), tr), mtd: L.ret(L.asOf.slice(0, 8) + '01', tr), qtd: L.ret(`${L.asOf.slice(0, 4)}-${String(m0 - (m0 - 1) % 3).padStart(2, '0')}-01`, tr), ytd: L.ret(y0, tr), y1: L.retBack(0, 1, tr), y3: L.ann(3, tr), y5: L.ann(5, tr), y10: L.ann(10, tr) };
     const chg = q && isNum(q.chg) ? q.chg : o.s.c[o.n - 1] - o.s.c[o.n - 2];
     return `<tr class="click" data-t="${esc(t)}"><td class="txt l"><b>${esc(label)}</b> <span class="tiny muted">${esc(t.replace('^', ''))}</span></td><td class="num"><b>${L.price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</b></td><td class="${cls(chg)}">${chg > 0 ? '+' : ''}${chg.toFixed(2)}</td>${K.map(([k]) => `<td><span class="heat" style="${t === '^VIX' ? '' : heat(V[k], k === 'd1' ? .02 : k === 'wtd' ? .03 : /y/.test(k) && k !== 'ytd' ? .15 : .08)}">${fmt.pct(V[k], 2)}</span></td>`).join('')}<td class="txt l tiny muted">${esc(proxy ? 'ETF total return' : basis)}</td></tr>`;
   };
@@ -25,7 +33,7 @@ async function indexReturns(el) {
   let prox = ''; for (const [t, n] of INDEX_PROXIES) prox += await row(t, n, 'Total return', true);
   el.innerHTML = `<div class="tbl-wrap"><table class="t">${hdr}${body}<tr><td colspan="${K.length + 4}" class="txt l tiny muted" style="padding-top:10px"><b>Where the official index isn't free, its biggest ETF stands in</b> (shown as the ETF's total return, which includes its small expense ratio):</td></tr>${prox}</table></div>
     <div class="tiny muted">Index levels are price return unless marked: the S&P 500 Total Return index reinvests dividends, so compare it with the S&P 500 line to see the dividend effect. Licensed MSCI / Bloomberg index levels need a paid index feed (for example Massive's Indices plan).</div>`;
-  $$('tr[data-t]', el).forEach(tr => tr.onclick = () => nav('#/chart/' + encodeURIComponent(tr.dataset.t)));
+  $$('tr[data-t]', el).forEach(tr => tr.onclick = () => openT(tr.dataset.t));
   QW.watch([...INDEXES.map(x => x[0]), ...INDEX_PROXIES.map(x => x[0])]);
 }
 
@@ -68,7 +76,7 @@ async function vAlerts() {
     <p class="tiny muted">Checked every 15 minutes during market hours (price and big-move alerts) and after each daily run (moving averages, RSI, 52-week high, holdings changes). Each alert fires once when the condition starts, not on every run.</p></div>
   <div class="card"><h2>Where alerts go</h2><div class="tbl-wrap"><table class="t"><tr><th class="l">Channel</th><th class="l">Status</th><th class="l">Setup</th></tr>
     <tr><td class="txt l"><b>Email via GitHub</b></td><td class="txt l up">✓ Always on</td><td class="txt l small">Each alert opens (and closes) an issue in your repo, so GitHub emails you. Check github.com → Settings → Notifications → "Issues" is on for email, and that you're watching the repo.</td></tr>
-    <tr><td class="txt l"><b>Phone push (ntfy)</b></td><td class="txt l ${keys && keys.ntfy ? 'up' : 'muted'}">${keys && keys.ntfy ? '✓ Set up' : 'Not set'}</td><td class="txt l small">Free. Install the <b>ntfy</b> app, subscribe to a hard-to-guess topic name (e.g. dmwp-alerts-8k2q), then add that name as repo secret <code>NTFY_TOPIC</code>.</td></tr>
+    <tr><td class="txt l"><b>Phone push (ntfy)</b></td><td class="txt l ${keys && keys.ntfy ? 'up' : 'muted'}">${keys && keys.ntfy ? '✓ Set up' : 'Not set'}</td><td class="txt l small">Free. Install the <b>ntfy</b> app, subscribe to a hard-to-guess topic name (e.g. my-alerts-8k2q), then add that name as repo secret <code>NTFY_TOPIC</code>.</td></tr>
     <tr><td class="txt l"><b>Direct email (SMTP)</b></td><td class="txt l ${keys && keys.smtp ? 'up' : 'muted'}">${keys && keys.smtp ? '✓ Set up' : 'Not set'}</td><td class="txt l small">Optional. Secrets <code>SMTP_HOST</code>, <code>SMTP_PORT</code> (587), <code>SMTP_USER</code>, <code>SMTP_PASS</code> (an app password), <code>ALERT_EMAIL</code>.</td></tr></table></div></div>
   <div class="card"><h2>Recent alerts</h2>${log && log.items && log.items.length ? `<div class="tbl-wrap" style="max-height:420px"><table class="t"><tr><th class="l">When</th><th class="l">Alert</th><th class="l">Sent via</th></tr>${log.items.slice(0, 100).map(x => `<tr><td class="txt l small muted">${esc(new Date(x.at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }))}</td><td class="txt l small" style="white-space:normal">${esc(x.msg)}</td><td class="txt l tiny muted">${esc((x.via || []).join(', '))}</td></tr>`).join('')}</table></div>` : '<p class="muted small">Nothing has triggered yet.</p>'}</div>`;
   $('#alType').onchange = e => { LS.set('dmwp:alType', e.target.value); vAlerts(); };
@@ -91,12 +99,12 @@ async function dataSourcesCard() {
   const row = (name, on, what, how) => `<tr><td class="txt l"><b>${name}</b></td><td class="txt l ${on ? 'up' : 'muted'}">${on ? '✓ Connected' : 'Not set'}</td><td class="txt l small" style="white-space:normal">${what}</td><td class="txt l small" style="white-space:normal">${how}</td></tr>`;
   return `<div class="card"><h2>Data sources &amp; keys</h2><p class="tiny muted">Keys live in GitHub → your repo → Settings → Secrets and variables → Actions. The robot reports which are set (never the values)${k.at ? ' · checked ' + esc(new Date(k.at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })) : ' after its next daily run'}.</p>
   <div class="tbl-wrap"><table class="t"><tr><th class="l">Source</th><th class="l">Status</th><th class="l">What it adds</th><th class="l">How to connect</th></tr>
-  ${row('Tiingo', k.tiingo, `Backup end-of-day prices (used only when FMP fails a ticker)${k.tiingo ? ` · up to ${k.tiingoMax || 40} tickers per run` : ''}. On the Power plan, set it to cover everything.`, 'Secret <code>TIINGO_API_KEY</code>. After upgrading to Power: add a repo <b>variable</b> <code>TIINGO_MAX_PER_RUN</code> = <code>2000</code>.')}
-  ${row('Finnhub', k.finnhub, 'Backup real-time quotes and search when no FMP key is in this browser.', 'Secret <code>FINNHUB_API_KEY</code> (and the same key in this page\'s Finnhub box for live in-browser quotes).')}
-  ${row('Financial Modeling Prep (FMP) — primary', k.fmp, 'The main feed: daily prices for stocks, ETFs, mutual funds, indexes and futures (checked against what\'s on file before use); real-time and pre/after-market quotes; 5-minute bars; dividends with record/pay dates; splits; fund facts, sectors, countries and full holdings; Treasury yields; company research (statements, ratios, scores, DCF, estimates, ratings, price targets, earnings and transcripts, 13F owners, ETFs holding a stock, insiders, Congress, news, filings); market pulse, economy, calendars, screener and index members.', 'Secret <code>FMP_API_KEY</code> for the robot, plus the same key in this page\'s FMP box for live research and quotes in this browser.')}
+  ${row('Tiingo', k.tiingo, `${feed('Backup end-of-day prices (used only when FMP fails a ticker)', 'End-of-day prices for stocks, ETFs and mutual funds, mutual funds first; Yahoo covers the rest')}${k.tiingo ? ` · up to ${k.tiingoMax || 40} tickers per run` : ''}. On the Power plan, set it to cover everything.`, 'Secret <code>TIINGO_API_KEY</code>. After upgrading to Power: add a repo <b>variable</b> <code>TIINGO_MAX_PER_RUN</code> = <code>2000</code>.')}
+  ${row('Finnhub', k.finnhub, feed('Backup real-time quotes and search when no FMP key is in this browser.', 'Real-time stock and ETF quotes, ticker search and the earnings calendar.'), 'Secret <code>FINNHUB_API_KEY</code> (and the same key in this page\'s Finnhub box for live in-browser quotes).')}
+  ${row(feed('Financial Modeling Prep (FMP) — primary', 'Financial Modeling Prep (FMP) — optional, paid'), k.fmp, feed('The main feed:', 'With your own key it becomes the main feed:') + ' daily prices for stocks, ETFs, mutual funds, indexes and futures (checked against what\'s on file before use); real-time and pre/after-market quotes; 5-minute bars; dividends with record/pay dates; splits; fund facts, sectors, countries and full holdings; Treasury yields; company research (statements, ratios, scores, DCF, estimates, ratings, price targets, earnings and transcripts, 13F owners, ETFs holding a stock, insiders, Congress, news, filings); market pulse, economy, calendars, screener and index members.', 'Secret <code>FMP_API_KEY</code> for the robot, plus the same key in this page\'s FMP box for live research and quotes in this browser.')}
   ${row('ntfy phone push', k.ntfy, 'Alerts as push notifications on your phone.', 'Secret <code>NTFY_TOPIC</code> — see Alerts.')}
   ${row('SMTP email', k.smtp, 'Alerts emailed directly.', 'Secrets <code>SMTP_HOST</code>, <code>SMTP_PORT</code>, <code>SMTP_USER</code>, <code>SMTP_PASS</code>, <code>ALERT_EMAIL</code>.')}
-  ${row('Yahoo Finance', true, 'Backup only: prices / bars if FMP fails a ticker, yen futures (FMP doesn\'t carry them), and Morningstar-style fund details FMP doesn\'t publish (category, asset-class mix, bond credit quality and duration).', 'Built in — no key.')}</table></div></div>`;
+  ${row('Yahoo Finance', true, feed('Backup only: prices / bars if FMP fails a ticker, yen futures (FMP doesn\'t carry them), and Morningstar-style fund details FMP doesn\'t publish (category, asset-class mix, bond credit quality and duration).', 'World indexes, futures, currencies and crypto; prices Tiingo doesn\'t cover; dividends and splits; 5-minute bars; fund details (expense ratio, category, top holdings, bond credit quality and duration).'), 'Built in — no key.')}</table></div></div>`;
 }
 
 /* ======================= FUND OVERLAP (Models → Analysis) ======================= */
@@ -140,9 +148,10 @@ function modelDiff(a, b) {
   [['benchmark', 'Benchmark'], ['rebalance', 'Rebalancing'], ['fee', 'Advisory fee'], ['feeFreq', 'Fee collection'], ['feeAccrue', 'Accrue unbilled fee'], ['name', 'Name']].forEach(([k, l]) => { if ((a[k] ?? '') !== (b[k] ?? '') && !(k === 'fee' && +a[k] === +b[k])) ch.push(`${l}: ${a[k] ?? '—'} → ${b[k] ?? '—'}`); });
   return ch;
 }
-function logModelChange(m, before, note) {
+function logModelChange(m, before, note, eff) {
   const changes = modelDiff(before, m); if (!changes.length && !note) return;
-  m.log = m.log || []; m.log.unshift({ at: new Date().toISOString(), note: note || '', changes, holdings: JSON.parse(JSON.stringify(m.holdings)) }); m.log = m.log.slice(0, 300);
+  // eff = effective date picked in the editor (YYYY-MM-DD); Version History starts the new version there instead of the save date
+  m.log = m.log || []; m.log.unshift({ at: new Date().toISOString(), note: note || '', changes, holdings: JSON.parse(JSON.stringify(m.holdings)), ...(eff ? { eff } : {}) }); m.log = m.log.slice(0, 300);
 }
 async function logTab(m, out) {
   const L = m.log || [];

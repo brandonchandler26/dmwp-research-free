@@ -1,7 +1,7 @@
 /* ===== Market mechanics: flows and positioning that move markets without any change in fundamentals =====
    Robot file: data/market/mechanics.json (scripts/fetch_mechanics.py, daily after the close).
    Live (with the browser FMP key): volatility indexes, futures, leveraged-ETF rebalance estimate, implied opening gap. */
-const MX_TABS = [['score', 'Conditions'], ['gex', 'Dealer gamma'], ['vol', 'Volatility'], ['pos', 'Positioning & forced flows'], ['opt', 'Put/call'], ['breadth', 'Breadth & credit'], ['cal', 'Calendar flows'], ['gap', 'Overnight & gaps']];
+const MX_TABS = [['score', 'Conditions'], ['gex', 'Dealer gamma'], ['flow', 'Options flow'], ['vol', 'Volatility'], ['pos', 'Positioning & forced flows'], ['opt', 'Put/call'], ['breadth', 'Breadth & credit'], ['cal', 'Calendar flows'], ['gap', 'Overnight & gaps']];
 let MX = null, MXtimer = null;
 const mxNum = (v, d = 2) => isNum(v) ? (+v).toFixed(d) : '—';
 const mxPP = (v, d = 2) => isNum(v) ? (v > 0 ? '+' : '') + (+v).toFixed(d) + '%' : '—';
@@ -28,9 +28,9 @@ async function vMechanics(tab) {
 function mxDraw(tab) {
   clearInterval(MXtimer);
   const B = $('#mxBody'); if (!B) return;
-  const fn = { score: mxScore, gex: mxGex, vol: mxVol, pos: mxPos, opt: mxOpt, breadth: mxBreadth, cal: mxCal, gap: mxGap }[tab] || mxScore;
+  const fn = { score: mxScore, gex: mxGex, flow: mxFlow, vol: mxVol, pos: mxPos, opt: mxOpt, breadth: mxBreadth, cal: mxCal, gap: mxGap }[tab] || mxScore;
   fn(B);
-  B.insertAdjacentHTML('beforeend', `<p class="tiny muted" style="margin-top:12px">Robot data as of ${esc(new Date(MX.at).toLocaleString())} · sources: FMP (prices, volatility indexes, CFTC Commitments of Traders, ETF data, earnings calendar), Cboe daily market statistics (put/call). Every flow figure is a model estimate from public data, not a record of actual trades.${FMPX.on() ? ' Live figures update from your FMP key.' : ' Add your FMP key in Settings for live figures.'}</p>`);
+  B.insertAdjacentHTML('beforeend', `<p class="tiny muted" style="margin-top:12px">Robot data as of ${esc(new Date(MX.at).toLocaleString())} · sources: ${feed('FMP (prices, volatility indexes, CFTC Commitments of Traders, ETF data, earnings calendar)', 'Yahoo Finance (prices, volatility indexes, ETF data), CFTC Commitments of Traders, Finnhub (earnings calendar)')}, Cboe daily market statistics (put/call). Every flow figure is a model estimate from public data, not a record of actual trades.${FMPX.on() ? ' Live figures update from your FMP key.' : ' Add your FMP key in Settings for live figures.'}</p>`);
 }
 
 /* ---------------- Conditions (score) ---------------- */
@@ -108,14 +108,20 @@ function mxPos(B) {
       <p class="tiny muted">Trend funds (~$300B+) vote long or short on each lookback; the moving average is the price that flips that vote. A break below the next sell trigger adds mechanical selling; reclaiming a buy trigger adds buying. Real CTA models are more complex — treat the levels as zones.</p></div>
     <div class="card"><div class="row between"><h2>Leveraged & inverse ETF rebalance <span class="tiny muted">into the close</span></h2><span class="tiny muted" id="mxLevAt"></span></div>
       <div id="mxLevSum"></div><div id="mxLevTbl"></div>
-      <p class="tiny muted">Daily-reset leveraged funds must trade AUM × L × (L − 1) × today's move near the close — both 3× long and 3× short funds sell on down days and buy on up days, which pushes the last 15–30 minutes the same way the day went. Uses each fund's assets from FMP and the live move of its underlying (${FMPX.on() ? 'live' : 'last close — add your FMP key for live'}).</p></div>
+      <p class="tiny muted">Daily-reset leveraged funds must trade AUM × L × (L − 1) × today's move near the close — both 3× long and 3× short funds sell on down days and buy on up days, which pushes the last 15–30 minutes the same way the day went. Uses each fund's assets from ${feed('FMP', 'Yahoo Finance')} and the live move of its underlying (${FMPX.on() ? 'live' : 'last close — add your FMP key for live'}).</p></div>
     <div class="card"><h2>CFTC positioning <span class="tiny muted">Commitments of Traders, weekly</span></h2>
       ${tbl(['*Market', 'As of', 'Speculators net', 'Week change', 'Net % of open interest', '3-yr percentile', 'Commercials net', '*Trend'], COT.map(c => tr([`<b>${esc(c.lab)}</b>`, dshort(c.d), `<span class="${cls(c.net)}">${c.net.toLocaleString()}</span>`, `<span class="${cls(c.chg)}">${(c.chg > 0 ? '+' : '') + c.chg.toLocaleString()}</span>`, mxNum(c.netPctOi, 1) + '%',
         `<b class="${c.idx3y >= 90 ? 'down' : c.idx3y <= 10 ? 'up' : ''}">${mxNum(c.idx3y, 0)}</b>`, c.comm.toLocaleString(), { l: 1, h: sparkSVG(c.s.net.slice(-78), 110, 22) }])), 'COT data appears after the next robot run.')}
       <p class="tiny muted">Speculators = large non-commercial traders (hedge funds, CTAs) in the CFTC's legacy report; positions as of Tuesday, released Friday. A 3-year percentile above 90 = crowded long (fuel for a flush); below 10 = crowded short (fuel for a squeeze).</p></div>
     <div class="card"><h2>ETF creations & redemptions <span class="tiny muted">money in/out from share-count changes</span></h2>
-      ${tbl(['*ETF', 'Assets', '1 day', '5 days', '20 days', 'Tracking since'], (F.rows || []).sort((a, b) => (b.aum || 0) - (a.aum || 0)).map(r => tr([`<a href="#/chart/${esc(r.t)}">${esc(r.t)}</a>`, mxUsd(r.aum), `<span class="${cls(r.f1)}">${mxUsd(r.f1)}</span>`, `<span class="${cls(r.f5)}">${mxUsd(r.f5)}</span>`, `<span class="${cls(r.f20)}">${mxUsd(r.f20)}</span>`, dshort(r.since)])))}
-      <p class="tiny muted">Flow = change in shares outstanding × NAV, recorded only on days FMP's share count moved. History builds from ${dshort(F.since)}; the 5- and 20-day columns fill in as days accumulate. Large outflows from SPY/QQQ while prices hold up = buyers elsewhere absorbing; heavy SGOV/BIL inflows = cash on the sidelines.</p></div>`;
+      ${(() => { const IS = F.iss || {}, cell = (r, k) => r && isNum(r['f' + k]) ? `<span class="${cls(r['f' + k])}">${mxUsd(r['f' + k])}</span>${r['f' + k + 'From'] ? ` <span class="tiny muted">since ${dshort(r['f' + k + 'From'])}</span>` : ''}` : '<span class="tiny muted">—</span>';
+        const rows = []; (F.rows || []).slice().sort((a, b) => (b.aum || 0) - (a.aum || 0)).forEach(r => {
+          rows.push(tr([`<a href="${openHref(r.t)}">${esc(r.t)}</a>`, mxUsd(r.aum), { l: 1, h: `<span class="tiny">${feed('FMP', 'Yahoo Finance')} share count · data of ${dshort(r.asOf)}</span>` }, ...(r.frozen ? [{ l: 1, h: `<span class="tiny muted">${feed('FMP', 'Yahoo Finance')}'s share count hasn't changed since ${dshort(r.frozen)}; flow unknown</span>` }, '', ''] : [1, 5, 20].map(k => cell(r, k)))]));
+          const x = IS[r.t];
+          rows.push(tr(['', '', { l: 1, h: x ? `<span class="tiny"><b>Fund company</b> (${esc(x.src)}) · ${(x.sh / 1e6).toLocaleString('en-US', { maximumFractionDigits: 2 })}M shares as of ${dshort(x.asOf)}</span>` : '<span class="tiny muted">Fund company: not available for this fund yet</span>' }, ...(x ? [1, 5, 20].map(k => cell(x, k)) : ['', '', ''])]));
+        });
+        return tbl(['*ETF', 'Assets', '*Source and date', '1 day', '5 days', '20 days'], rows); })()}
+      <p class="tiny muted">Flow = change in shares outstanding × price. <b>${feed('FMP', 'Yahoo Finance')} line:</b> ${feed('FMP', 'Yahoo Finance')}'s share count and NAV, which reach it a day or more after the fund company publishes them; each reading is dated by the close its NAV matches${feed(' (FMP stamps them with the time it fetched them)', '')}. <b>Fund company line:</b> the share count printed on the fund company's own product page with its own date, × that day's closing price; it builds up one reading per business day. "since" shows the reading each change is measured from, so a "1 day" figure can cover more than one day. Large outflows from SPY/QQQ while prices hold up = buyers elsewhere absorbing; heavy SGOV/BIL inflows = cash on the sidelines.</p></div>`;
   mxLev();
   if (marketOpen()) MXtimer = setInterval(mxLev, 30000);
 }
@@ -130,7 +136,7 @@ async function mxLev() {
   const tot = rows.reduce((a, r) => a + (r.reb || 0), 0);
   if (!$('#mxLevTbl')) return;
   $('#mxLevSum').innerHTML = `<div class="kv"><div>Estimated total into the close<b class="${cls(tot)}">${tot >= 0 ? 'Buy ' : 'Sell '}${mxUsd(Math.abs(tot))}</b></div>${Object.values(G).sort((a, b) => Math.abs(b.reb) - Math.abs(a.reb)).slice(0, 4).map(g => `<div>${esc(g.g)} <span class="tiny muted">${esc(g.u)} ${mxPP(isNum(g.r) ? g.r * 100 : null)}</span><b class="${cls(g.reb)}">${mxUsd(g.reb)}</b></div>`).join('')}</div>`;
-  $('#mxLevTbl').innerHTML = tbl(['*ETF', 'Leverage', '*Tracks', 'Assets', 'Underlying move', 'Est. rebalance'], rows.sort((a, b) => Math.abs(b.reb || 0) - Math.abs(a.reb || 0)).map(r => tr([`<a href="#/chart/${esc(r.t)}">${esc(r.t)}</a>`, (r.L > 0 ? '' : '−') + Math.abs(r.L) + '×', { l: 1, h: esc(r.g) + ` <span class="tiny muted">${esc(r.u)}</span>` }, mxUsd(r.aum), `<span class="${cls(r.r)}">${mxPP(isNum(r.r) ? r.r * 100 : null)}</span>`, `<b class="${cls(r.reb)}">${mxUsd(r.reb)}</b>`])));
+  $('#mxLevTbl').innerHTML = tbl(['*ETF', 'Leverage', '*Tracks', 'Assets', 'Underlying move', 'Est. rebalance'], rows.sort((a, b) => Math.abs(b.reb || 0) - Math.abs(a.reb || 0)).map(r => tr([`<a href="${openHref(r.t)}">${esc(r.t)}</a>`, (r.L > 0 ? '' : '−') + Math.abs(r.L) + '×', { l: 1, h: esc(r.g) + ` <span class="tiny muted">${esc(r.u)}</span>` }, mxUsd(r.aum), `<span class="${cls(r.r)}">${mxPP(isNum(r.r) ? r.r * 100 : null)}</span>`, `<b class="${cls(r.reb)}">${mxUsd(r.reb)}</b>`])));
   $('#mxLevAt').textContent = (marketOpen() ? 'live · ' : 'last session · ') + new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 }
 
@@ -210,7 +216,7 @@ function mxDrill(key, keepScroll) {
     <div style="margin:6px 0 10px">${segHTML('mxDrO', D.opts, opt)}</div>
     ${key === 'uv' ? `<p class="small">${esc(label)}: <b>${mxUsd(selDv)}</b> of ${mxUsd(totDv)} traded (${mxNum(totDv ? selDv / totDv * 100 : null, 0)}%). The biggest names dominate this measure.</p>` : ''}
     <details ${LS.get('dmwp:mxdrsec', true) ? 'open' : ''} id="mxDrSecD"><summary class="small"><b>By sector</b></summary>${tbl(['*Sector', '% of sector', key === 'uv' ? (opt === 'a' ? 'Rising' : 'Falling') : label, 'Stocks', ...(key === 'uv' ? ['$ volume share'] : [])], Object.entries(byS).sort((a, b) => b[1].k / b[1].n - a[1].k / a[1].n).map(([g, v]) => tr([esc(g), `<b>${mxNum(v.k / v.n * 100, 0)}%</b>`, v.k, v.n, ...(key === 'uv' ? [mxNum(v.dvAll ? v.dv / v.dvAll * 100 : null, 0) + '%'] : [])])))}</details>
-    ${tbl(['*Stock', 'Day', ...(ma ? [`vs ${ma} avg`] : ['vs 50-day avg']), 'From 52-wk high', '$ volume', 'Price', '*Sector'], sorted.map(r => tr([`<a href="#/chart/${esc(r.t)}"><b>${esc(r.t)}</b></a><div class="tiny muted" style="max-width:150px;white-space:normal">${esc(r.nm)}</div>`, `<span class="${cls(r.chg)}">${mxPP(r.chg)}</span>`,
+    ${tbl(['*Stock', 'Day', ...(ma ? [`vs ${ma} avg`] : ['vs 50-day avg']), 'From 52-wk high', '$ volume', 'Price', '*Sector'], sorted.map(r => tr([`<a href="${openHref(r.t)}"><b>${esc(r.t)}</b></a><div class="tiny muted" style="max-width:150px;white-space:normal">${esc(r.nm)}</div>`, `<span class="${cls(r.chg)}">${mxPP(r.chg)}</span>`,
       `<span class="${cls(ma ? r[key] : r.d50)}">${mxPP(ma ? r[key] : r.d50, 1)}</span>`, `${mxPP(r.offHi, 1)}${r.nh ? ' <span class="tiny up">new high</span>' : r.nl ? ' <span class="tiny down">new low</span>' : ''}`, mxUsd(r.dv), fmt.p(r.px), { l: 1, h: `<span class="small">${esc(r.sec)}</span>` }])), 'No stocks in this group today.')}
     <p class="tiny muted">S&P 500 members on the latest robot day. Tap a ticker for its chart; every column sorts, and CSV/TSV export the list.</p></div>`;
   $('#mxDrX').onclick = () => mxDrill('');
@@ -232,7 +238,7 @@ function mxCal(B) {
     <div class="card chartcard"><h2>Buyback blackout <span class="tiny muted">share of S&P 500 market value unable to buy back stock</span></h2>
       <div class="kv"><div>Today<b class="${C.blackoutNow >= 55 ? 'down' : C.blackoutNow <= 20 ? 'up' : ''}">${mxNum(C.blackoutNow, 0)}%</b></div>${BO ? `<div>Peak next 60 days<b>${mxNum(Math.max(...BO.pct.filter((_, i) => BO.d[i] >= today)), 0)}%</b></div><div>Companies with dates<b>${BO.n}</b></div>` : ''}</div>
       <div class="chartbox" id="mxC1" style="height:220px;margin-top:8px"></div>
-      <p class="tiny muted">Companies are the largest net buyers of U.S. stock (~$1T a year) but usually stop buying from ~5 weeks before earnings until ~2 days after. Estimated from FMP's earnings calendar (unscheduled reports assumed 91 days after the last). A high blackout share removes the market's steadiest buyer.</p></div>
+      <p class="tiny muted">Companies are the largest net buyers of U.S. stock (~$1T a year) but usually stop buying from ~5 weeks before earnings until ~2 days after. Estimated from ${feed("FMP's", "Finnhub's")} earnings calendar (unscheduled reports assumed 91 days after the last). A high blackout share removes the market's steadiest buyer.</p></div>
     ${T ? `<div class="card"><h2>Turn-of-month effect <span class="tiny muted">S&P 500, 10+ years</span></h2>${tbl(['*Days', 'Avg daily return', '% up', 'Days counted'], [tr(['Last day + first 3 days of the month', `<b>${mxPP(T.tom, 3)}</b>`, mxNum(T.tomPos, 1) + '%', T.nTom.toLocaleString()]), tr(['All other days', mxPP(T.other, 3), mxNum(T.otherPos, 1) + '%', T.nOther.toLocaleString()])])}<p class="tiny muted">Paychecks, 401(k) contributions and fund inflows land at the turn of the month. Over this period those days averaged ${mxPP(T.tom, 3)} vs ${mxPP(T.other, 3)} on other days — ${T.tom > T.other * 1.15 ? 'a modest edge worth favoring for scheduled cash deployment' : 'little difference lately, so don\'t lean on it'}.</p></div>` : ''}`;
   if (BO) { new Chart($('#mxC1')).set({ x: BO.d, series: [{ name: 'In blackout', y: BO.pct, type: 'area', color: RPAL[3] }], yfmt: v => v.toFixed(0) + '%', endLabels: true }); }
 }
@@ -272,8 +278,8 @@ async function mxLiveGap() {
 
 function mxGexCard() {
   const g = LS.get('dmwp:gexsum', null);
-  if (!MV.on()) return `<div class="card"><h2>Dealer gamma <span class="tiny muted">needs a Massive options key</span></h2><p class="small">Add your Massive key in <a href="#/settings">Settings</a> to see whether dealers are long gamma (moves dampened) or short gamma (moves amplified), the flip level, call/put walls and unusual options flow on the <a href="#/mechanics/gex">Dealer gamma</a> tab.</p></div>`;
+  if (!MV.on() && !TY.on()) return `<div class="card"><h2>Dealer gamma <span class="tiny muted">needs an options key</span></h2><p class="small">Add a Tradytics (free plan works) or Massive key in <a href="#/settings">Settings</a> to see whether dealers are long gamma (moves dampened) or short gamma (moves amplified), the flip level, call/put walls and unusual options flow on the <a href="#/mechanics/gex">Dealer gamma</a> tab.</p></div>`;
   if (!g) return `<div class="card"><h2>Dealer gamma</h2><p class="small"><a href="#/mechanics/gex">Open the Dealer gamma tab →</a> to load the option chain.</p></div>`;
   const pos = g.net >= 0;
-  return `<div class="card"><h2>Dealer gamma <span class="tiny muted">${esc(g.sym)} · loaded ${esc(new Date(g.at).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' }))}</span></h2><div class="kv"><div>Regime<b class="${pos ? 'up' : 'down'}">${pos ? 'Long gamma (dampened)' : 'Short gamma (amplified)'}</b></div><div>Flip level<b>${g.flip ? fmt.p(g.flip) : '—'}</b></div><div>Call wall<b>${g.cw ? fmt.p(g.cw, 0) : '—'}</b></div><div>Put wall<b>${g.pw ? fmt.p(g.pw, 0) : '—'}</b></div></div><p class="small"><a href="#/mechanics/gex">Refresh on the Dealer gamma tab →</a></p></div>`;
+  return `<div class="card"><h2>Dealer gamma <span class="tiny muted">${esc(g.sym)}${g.src ? ' · ' + esc(g.src) : ''} · loaded ${esc(new Date(g.at).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' }))}</span></h2><div class="kv"><div>Regime<b class="${pos ? 'up' : 'down'}">${pos ? 'Long gamma (dampened)' : 'Short gamma (amplified)'}</b></div><div>Flip level<b>${g.flip ? fmt.p(g.flip) : '—'}</b></div><div>Call wall<b>${g.cw ? fmt.p(g.cw, 0) : '—'}</b></div><div>Put wall<b>${g.pw ? fmt.p(g.pw, 0) : '—'}</b></div></div><p class="small"><a href="#/mechanics/gex">Refresh on the Dealer gamma tab →</a></p></div>`;
 }

@@ -11,7 +11,7 @@ cfg = {
 function cssv(n) { return getComputedStyle(document.documentElement).getPropertyValue(n).trim(); }
 class Chart {
   constructor(el) {
-    this.el = el; el.classList.add('chartbox', 'chartcard');   // every chart draws on the white chart card, in either theme
+    this.el = el; el.__chart = this; el.classList.add('chartbox', 'chartcard');   // __chart: lets "Ask about this page" read the series behind the drawing   // every chart draws on the white chart card, in either theme
     el.innerHTML = '<div class="tip"></div><div class="cv"><canvas></canvas><canvas></canvas></div>';
     [this.cb, this.co] = el.querySelectorAll('canvas'); this.tip = el.querySelector('.tip'); this.cv = el.querySelector('.cv');
     /* Measure a move between two dates (like Apple Stocks):
@@ -77,7 +77,8 @@ class Chart {
       if (document.fullscreenElement || document.webkitFullscreenElement) { try { (document.exitFullscreen || document.webkitExitFullscreen).call(document); } catch (e) { } }
     }
   }
-  set(cfg) { this.cfg = Object.assign({ bg: '#FFFFFF' }, cfg); this.M = null; this.draw(); }
+  set(cfg) {
+    if (this.fb) this.fb.style.display = cfg && cfg.fixed ? 'none' : ''; this.tip.style.display = cfg && cfg.fixed ? 'none' : ''; this.cfg = Object.assign({ bg: '#FFFFFF' }, cfg); this.M = null; this.draw(); }
   draw() {
     const cssv = n => getComputedStyle(this.el).getPropertyValue(n).trim();
     const cfg = this.cfg, el = this.el, dpr = window.devicePixelRatio || 1;
@@ -97,7 +98,7 @@ class Chart {
     const logPct = cfg.log && cfg.pct;
     const tf = (arr) => {
       if (!cfg.pct || !arr) return arr;
-      const b = arr.find(v => v !== null && v !== undefined); return arr.map(v => v === null || v === undefined ? null : logPct ? v / b : (v / b - 1) * 100);
+      const b = cfg.pctBase || arr.find(v => v !== null && v !== undefined); return arr.map(v => v === null || v === undefined ? null : logPct ? v / b : (v / b - 1) * 100);
     };
     const asPct = v => logPct ? (v - 1) * 100 : v;
     const S = cfg.series.map(s => ({ ...s, y: tf(s.y || s.c), o: cfg.pct ? null : s.o, h: cfg.pct ? null : s.h, l: cfg.pct ? null : s.l, c: cfg.pct ? null : s.c }));
@@ -144,6 +145,9 @@ class Chart {
       for (let i = 0; i < n; i++) { const v = cfg.vol.v[i]; if (!v) continue; const h = v / vmax * volH; g.fillStyle = cfg.vol.up[i] ? col.up : col.down; g.globalAlpha = 0.28; g.fillRect(X(i) - Math.max(0.5, step * 0.35), base - h, Math.max(1, step * 0.7), h); }
       g.globalAlpha = 1;
     }
+    // vertical event markers: cfg.marks = [{i, label, color}]
+    (cfg.marks || []).forEach(mk => { if (!(mk.i >= 0 && mk.i < n)) return; const x = Math.round(X(mk.i)) + 0.5; g.strokeStyle = mk.color || col.muted; g.globalAlpha = 0.55; g.setLineDash([3, 3]); g.beginPath(); g.moveTo(x, padT); g.lineTo(x, padT + mainH); g.stroke(); g.setLineDash([]); g.globalAlpha = 1;
+      if (mk.label) { g.font = '600 10px ' + cssv('--sans'); const tw = g.measureText(mk.label).width + 8; g.fillStyle = mk.color || col.muted; g.fillRect(x - tw / 2, padT, tw, 15); g.fillStyle = '#fff'; g.textAlign = 'center'; g.fillText(mk.label, x, padT + 8); g.textAlign = 'left'; g.font = '11px ' + cssv('--mono'); } });
     // bands
     B.forEach(b => {
       g.fillStyle = b.color; g.globalAlpha = 0.08; g.beginPath(); let started = false;
@@ -179,7 +183,11 @@ class Chart {
         const base = cfg.zero && !useLog ? Y(0) : padT + mainH;
         if (f >= 0) { g.lineTo(X(last), base); g.lineTo(X(f), base); g.closePath(); g.fillStyle = cfg.zero ? hexA(c, .30) : grd; g.fill(); }
         line(g, s.y, X, Y, c, 1.6);
-      } else line(g, s.y, X, Y, c, si === 0 ? 1.8 : 1.5);
+      } else if (Number.isFinite(s.dashFrom)) {
+        // solid up to dashFrom (e.g. while a model version was live), dashed after (the road not taken)
+        const k = s.dashFrom, w = s.width || 1.5;
+        line(g, s.y.map((v, i) => i <= k ? v : null), X, Y, c, w); line(g, s.y.map((v, i) => i >= k ? v : null), X, Y, c, w, s.dash || [5, 4]);
+      } else line(g, s.y, X, Y, c, s.width || (si === 0 ? 1.8 : 1.5), s.dash);
     });
     O.forEach(o => line(g, o.y, X, Y, o.color, o.width || 1.3, o.dash));
     // last value tags
@@ -222,6 +230,7 @@ class Chart {
   cross(px, py) {
     const cssv = n => getComputedStyle(this.el).getPropertyValue(n).trim();
     const L = this.L, cfg = this.cfg; if (!L) return;
+    if (cfg.fixed) { px = null; this.M = null; }   // report charts: readout always shows the ending values, no crosshair
     const g = this.co.getContext('2d'); g.clearRect(0, 0, L.W, L.H);
     // last bar with data (1D charts carry blank slots out to the close; never point the readout at an empty one)
     let lastReal = L.n - 1; { const y0 = L.S && L.S[0] && L.S[0].y; if (y0) while (lastReal > 0 && (y0[lastReal] === null || y0[lastReal] === undefined)) lastReal--; }
@@ -243,11 +252,11 @@ class Chart {
     // tooltip / legend
     const parts = [];
     const lbl = xLabel(cfg.x[i], cfg, L.n, true);
-    parts.push(`<b>${esc(lbl)}</b>`);
+    parts.push(cfg.fixed ? `<b>Ending value · ${esc(lbl)}</b>` : `<b>${esc(lbl)}</b>`);
     cfg.series.forEach((s, si) => {
       const c = s.color || cssv('--c' + (si + 1));
       if (!cfg.pct && s.o && s.c[i] !== null && si === 0) parts.push(`<span style="color:${c}">●</span> ${esc(s.name)} O ${fmt.p(s.o[i])} H ${fmt.p(s.h[i])} L ${fmt.p(s.l[i])} C <b>${fmt.p(s.c[i])}</b>`);
-      else { let v = L.S[si].y[i]; if (cfg.pct && v !== null && v !== undefined) v = L.asPct(v); parts.push(`<span style="color:${c}">●</span> ${esc(s.name)} <b>${v === null || v === undefined ? '—' : cfg.pct ? (v > 0 ? '+' : '') + v.toFixed(2) + '%' : fmt.p(v)}</b>`); }
+      else { let v = L.S[si].y[i]; if (cfg.pct && v !== null && v !== undefined) v = L.asPct(v); parts.push(`<span style="color:${c}">●</span> ${esc(s.name)} <b>${v === null || v === undefined ? '—' : cfg.pct ? (v > 0 ? '+' : '') + v.toFixed(2) + '%' : cfg.tipfmt ? cfg.tipfmt(v) : fmt.p(v)}</b>`); }
     });
     (cfg.overlays || []).forEach((o, k) => { const v = L.O[k].y[i]; if (v !== null && v !== undefined) parts.push(`<span style="color:${o.color}">—</span> ${esc(o.name)} ${cfg.pct ? L.asPct(v).toFixed(2) + '%' : fmt.p(v)}`); });
     if (cfg.vol && cfg.vol.v[i]) parts.push(`Vol ${fmt.big(cfg.vol.v[i])}`);
@@ -282,7 +291,7 @@ class Chart {
       const yrs = days ? days / 365.25 : 0;
       const ann = yrs > 1.05 ? ` <span class="muted">(${pctS(Math.pow(1 + (tr ?? pr), 1 / yrs) - 1)}/yr)</span>` : '';
       const dollars = si === 0 && s.mp ? `<b class="${pr >= 0 ? 'up' : 'down'}">${pr >= 0 ? '+' : ''}${fmt.p(p[b] - p[a])}</b> ` : '';
-      return `<span style="color:${c}">●</span> ${esc(s.name)} ${dollars}<b class="${pr >= 0 ? 'up' : 'down'}">${pctS(pr)}</b> <span class="muted">${s.mpLabel || 'price'}</span>${tr !== null && Math.abs(tr - pr) > 5e-5 ? ` · <b class="${tr >= 0 ? 'up' : 'down'}">${pctS(tr)}</b> <span class="muted">total return</span>` : ''}${ann}`;
+      return `<span style="color:${c}">●</span> ${esc(s.name)} ${dollars}<b class="${pr >= 0 ? 'up' : 'down'}">${pctS(pr)}</b> <span class="muted">${s.mpLabel || (s.mp ? 'price' : 'change')}</span>${tr !== null && Math.abs(tr - pr) > 5e-5 ? ` · <b class="${tr >= 0 ? 'up' : 'down'}">${pctS(tr)}</b> <span class="muted">total return</span>` : ''}${ann}`;
     }).filter(Boolean);
     this.tip.innerHTML = `<b>${esc(d0)} → ${esc(d1)}</b>${days ? ` <span class="muted">(${days} days)</span>` : ''} &nbsp; ${rows.join(' &nbsp;&nbsp; ')} <span class="muted tiny">· tap chart to clear</span>`;
     this.tip.classList.add('meas');

@@ -41,7 +41,7 @@ const FMPX = {
       let rows = await this.get(e.ep, Object.fromEntries(Object.entries(e.p || {}).map(([k, v]) => [k, fill(v)])), 600e3);
       if (rows && !Array.isArray(rows)) rows = [rows];
       rows = (rows || []).filter(r => r && typeof r === 'object');
-      if (e.sort) rows = rows.slice().sort((a, b) => (b[e.sort] ?? -Infinity) - (a[e.sort] ?? -Infinity));
+      if (e.sort) rows = rows.slice().sort((a, b) => { const x = a[e.sort], y = b[e.sort]; return x == null ? 1 : y == null ? -1 : typeof x === 'string' || typeof y === 'string' ? String(y).localeCompare(String(x)) : y - x; });
       if (e.keep) rows = rows.map(r => Object.fromEntries(e.keep.filter(k => r[k] != null).map(k => [k, r[k]])));
       for (const [f, n] of Object.entries(e.trunc || {})) rows = rows.map(r => typeof r[f] === 'string' && r[f].length > n ? { ...r, [f]: r[f].slice(0, n).replace(/\s\S*$/, '') + '…' } : r);
       const v = e.m === 'one' ? rows[0] || null : rows.slice(0, e.n || 50);
@@ -92,14 +92,28 @@ const FMPX = {
       const chunk = syms.slice(i, i + 100);
       const rows = await this.get('batch-quote', { symbols: chunk.join(',') }, 15e3) || [];
       const by = Object.fromEntries(rows.filter(r => r && r.symbol).map(r => [r.symbol, r]));
-      chunk.forEach(s => { const r = by[s]; want.get(s).forEach(w => w.res(r && isNum(r.price) ? { p: r.price, pc: r.previousClose, ts: r.timestamp, o: r.open, h: r.dayHigh, l: r.dayLow, v: r.volume, src: 'real-time (FMP)' } : null)); });
+      chunk.forEach(s => { const r = by[s]; want.get(s).forEach(w => w.res(r && isNum(r.price) ? this._fixFlat(w.t, { p: r.price, pc: r.previousClose, ts: r.timestamp, o: r.open, h: r.dayHigh, l: r.dayLow, v: r.volume, src: 'real-time (FMP)' }) : null)); });
+    }
+  },
+  _eWait: null, _eWant: new Map(),
+  async _eFlush(ttl) {
+    const want = this._eWant; this._eWant = new Map();
+    const syms = [...want.keys()];
+    for (let i = 0; i < syms.length; i += 100) {
+      const chunk = syms.slice(i, i + 100);
+      let rows = []; try { rows = await this.get('batch-aftermarket-trade', { symbols: chunk.join(',') }, ttl) || []; } catch (e) { }
+      const by = Object.fromEntries((Array.isArray(rows) ? rows : []).filter(r => r && r.symbol).map(r => [r.symbol, r]));
+      chunk.forEach(s => want.get(s).forEach(res => res(by[s] || null)));
     }
   },
   async ext(t) {
-    const n = nyNow(), m = n.getHours() * 60 + n.getMinutes(), d = n.getDay();
-    if (d < 1 || d > 5) return null;
-    const kind = m >= 240 && m < 570 ? 'pre' : m >= 960 && m < 1200 ? 'post' : null; if (!kind) return null;
-    const a = await this.one('aftermarket-trade', { symbol: t }, 30e3);
+    // pre-market 4:00–9:30 am ET; after-hours from the 4 pm close until 4 am the next weekday (the last after-hours
+    // trade stays up overnight and over the weekend, like other quote apps). Q.get drops a trade older than that window.
+    const kind = extKind(); if (!kind) return null;
+    const a = await new Promise(res => {   // batched: every ext() within ~60 ms rides one batch-aftermarket-trade call
+      (this._eWant.get(t) || this._eWant.set(t, []).get(t)).push(res);
+      clearTimeout(this._eWait); this._eWait = setTimeout(() => this._eFlush(kind === 'post' && extClosed() ? 300e3 : 30e3), 60);
+    });
     if (!a || !isNum(a.price)) return null;
     return { kind, p: a.price, ts: a.timestamp > 1e11 ? Math.round(a.timestamp / 1000) : a.timestamp };
   },
@@ -109,7 +123,22 @@ const FMPX = {
     if (!/=F$|\.NYB$/.test(t)) return t;
     const f = (this._fut || {})[t]; return f || null;
   },
-  async loadFut() { if (this._fut) return; this._fut = {}; try { const o = await getJSON('data/overnight.json'); (o.fut || []).forEach(r => { if (r.fmp) this._fut[r.t] = r.fmp; }); } catch (e) { } },
+  // one shared load: callers that arrive while it is in flight wait for it (audit Dec 20, 2026: a second caller returned at
+  // once with empty rows, so a flat weekend futures quote kept its 0.00% change)
+  loadFut() { if (!this._futP) this._futP = (async () => { const f = {}, rw = {}; try { const o = await getJSON('data/overnight.json'); (o.fut || []).forEach(r => { if (r.fmp) f[r.t] = r.fmp; rw[r.t] = r; }); } catch (e) { } this._fut = f; this._futRow = rw; })(); return this._futP; },
+  /* Over a weekend FMP's quote for some futures has no volume and its previous close overwritten by the last price
+     (ES 7,372 = 0.00% on Dec 19, 2026, after a +1.4% day). The robot rebuilds the prior settle from FMP's bars
+     (data/overnight.json); every page then shows the same change: Markets tiles, Overnight, watchlists, charts. */
+  _fixFlat(t, q) {
+    const row = (this._futRow || {})[t];
+    if (!row || !/=F$|\.NYB$/.test(t)) return q;
+    if (!q.v && q.h === q.l && q.p === q.pc) {
+      // a frozen quote (no volume, no range, price = previous close): the robot's newer bar price wins when it has one
+      const newer = row.pNote && isNum(row.p) && (row.ts || 0) > (q.ts || 0);
+      return { ...q, p: newer ? row.p : q.p, pc: isNum(row.pc) ? row.pc : null, ts: newer ? row.ts : (row.ts || q.ts), src: newer ? 'FMP (latest 15-min bar; prior settle from bars)' : 'FMP (last trade; prior settle from bars)' };
+    }
+    return q;
+  },
 };
 
 /* Robot-made research file, or live from FMP when this browser has a key */

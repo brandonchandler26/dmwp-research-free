@@ -16,7 +16,7 @@ import requests
 from common import DATA, save_json, load_json, now_iso
 import fmp
 
-UA = {"User-Agent": "DMWP-Research/1.0 (research tool)", "Content-Type": "application/json"}
+UA = {"User-Agent": "Research-Terminal/1.0 (research tool)", "Content-Type": "application/json"}
 
 
 def check_digit_ok(c):

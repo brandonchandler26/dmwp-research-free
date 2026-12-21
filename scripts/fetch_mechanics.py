@@ -21,6 +21,7 @@ Every number is an estimate built from public data (FMP, Cboe, CFTC). Usage: fet
 """
 import datetime as dt
 import math
+import re
 import time
 from statistics import median
 
@@ -456,33 +457,202 @@ def build_cot(today):
     return out
 
 
+def trading_day(d):
+    """the market day a run's figures belong to: a Saturday or Sunday run carries Friday's numbers"""
+    d = dt.date.fromisoformat(d) if isinstance(d, str) else d
+    return d - dt.timedelta(days=max(0, d.weekday() - 4))
+
+
+def weekdays_back(d, k):
+    d = dt.date.fromisoformat(d) if isinstance(d, str) else d
+    while k > 0:
+        d -= dt.timedelta(days=1)
+        if d.weekday() < 5:
+            k -= 1
+    return d
+
+
+FROZEN_DAYS = 21      # a share count that hasn't moved in 3 weeks while the fund trades is stale, not "no flow"
+
+
+def flow_rows(H, today):
+    """Creations/redemptions from FMP's share counts.
+    - rows dated on a weekend run are folded into Friday (the market day their figures belong to);
+    - the 1/5/20-day flows count share-count moves dated after the k-th weekday before the latest record, and
+      'from' is the record they are measured against (FMP updates irregularly, so a 1-day move can span days);
+    - a share count unchanged for FROZEN_DAYS (or for the whole history) is reported as frozen, never as a $0 flow;
+    - a round-number asset figure (a multiple of $100bn) is FMP's placeholder and is dropped."""
+    rows, since = [], None
+    for t, raw in H.items():
+        h = []
+        for r in raw:
+            d = trading_day(r[0]).isoformat()
+            if h and h[-1][0] == d:
+                h[-1] = [d] + list(r[1:])
+            else:
+                h.append([d] + list(r[1:]))
+        if not h:
+            continue
+        since = min(since or h[0][0], h[0][0])
+        aum = h[-1][3] if len(h[-1]) > 3 else None
+        if isinstance(aum, (int, float)) and aum >= 1e11 and aum % 1e11 == 0:
+            aum = None
+        row = {"t": t, "aum": aum, "n": len(h), "since": h[0][0], "asOf": h[-1][0]}
+        moves = [i for i in range(1, len(h)) if h[i][1] != h[i - 1][1]]
+        last_move = h[moves[-1]][0] if moves else None
+        span = (dt.date.fromisoformat(h[-1][0]) - dt.date.fromisoformat(h[0][0])).days
+        if (not moves and span >= FROZEN_DAYS) or (last_move and (dt.date.fromisoformat(h[-1][0]) - dt.date.fromisoformat(last_move)).days >= FROZEN_DAYS):
+            row["frozen"] = last_move or h[0][0]
+            rows.append(row); continue
+        if len(h) < 2:
+            rows.append(row); continue
+        for k in (1, 5, 20):
+            cut = weekdays_back(h[-1][0], k).isoformat()
+            idx = [i for i in range(1, len(h)) if h[i][0] > cut]
+            if not idx:
+                row[f"f{k}"] = 0.0; row[f"f{k}From"] = cut; continue
+            row[f"f{k}"] = sum((h[i][1] - h[i - 1][1]) * h[i][2] for i in idx)
+            row[f"f{k}From"] = h[idx[0] - 1][0]
+        rows.append(row)
+    return {"rows": rows, "since": since}
+
+
+def nav_date(t, nav, fallback):
+    """FMP's shares-float and NAV carry the time FMP fetched them, not the fund's own date. On Dec 19, 2026 FMP held
+    SPY at 1,031,579,241 shares and NAV 718.75 - State Street's figures for Dec 17. The data date is taken as the recent
+    close nearest the NAV (within 0.6%), so a flow is booked on the day it happened."""
+    s = load_json(DATA / "prices" / f"{t}.json", None)
+    if not s or not nav:
+        return fallback
+    best = None
+    for d, c in list(zip(s.get("d") or [], s.get("c") or []))[-8:]:
+        if c and d <= fallback:
+            e = abs(c / nav - 1)
+            if e < 0.006 and (best is None or e < best[0]):
+                best = (e, d)
+    return best[1] if best else fallback
+
+
+DATE_RX = re.compile(r"(?:as of\s*)?(?P<d>(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2},?\s+\d{4}|\d{1,2}/\d{1,2}/\d{4})", re.I)
+
+
+def parse_issuer_shares(html, ticker):
+    """{d, sh} from a fund company's product page: the number after 'Shares Outstanding' and the date nearest it
+    (e.g. State Street 'Fund Net Asset Value as of Dec 17 2026 ... Shares Outstanding 1,031.58 M'; iShares
+    'Shares Outstanding as of Dec 18, 2026 1,172,300,000'). None unless the page names the ticker."""
+    import html as H
+    text = re.sub(r"<script.*?</script>|<style.*?</style>", " ", html or "", flags=re.S | re.I)
+    text = H.unescape(re.sub(r"<[^>]+>", " ", text))
+    text = re.sub(r"\s+", " ", text)
+    if not re.search(rf"\b{re.escape(ticker)}\b", text):
+        return None
+    lab = re.search(r"shares\s+outstanding", text, re.I)
+    if not lab:
+        return None
+    n = None
+    for x in re.finditer(r"(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)\s*([MBK]\b|million|billion)?", text[lab.end(): lab.end() + 220], re.I):
+        v = float(x.group(1).replace(",", ""))
+        u = (x.group(2) or "").lower()
+        v *= 1e6 if u in ("m", "million") else 1e9 if u in ("b", "billion") else 1e3 if u == "k" else 1
+        if v >= 1e5:            # skips the day and year of an "as of" date
+            n = v; break
+    if n is None:
+        return None
+    m = lab
+    win = text[max(0, m.start() - 400): m.end() + 120]
+    ds = [(abs((x.start() + max(0, m.start() - 400)) - m.start()), x.group("d")) for x in DATE_RX.finditer(win)]
+    d = None
+    for _, raw in sorted(ds):
+        for f in ("%b %d %Y", "%B %d %Y", "%m/%d/%Y"):
+            try:
+                d = dt.datetime.strptime(raw.replace(",", "").replace(".", ""), f).date().isoformat(); break
+            except ValueError:
+                pass
+        if d:
+            break
+    return {"d": d, "sh": round(n)} if d else None
+
+
+def issuer_reading(t, url):
+    if not url:
+        return None
+    try:
+        r = requests.get(url, timeout=25, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36"})
+        if r.status_code != 200:
+            return None
+        got = parse_issuer_shares(r.text, t)
+        if got:
+            got["src"] = re.sub(r"^https?://(www\.)?", "", url).split("/")[0]
+        return got
+    except Exception as e:  # noqa
+        print("issuer", t, e)
+        return None
+
+
 def build_flows(today):
     st = load_json(FLOW_FILE, {}) or {}
-    H = st.get("h") or {}
+    H, I = st.get("h") or {}, st.get("iss") or {}
     sh = fmp.pmap(lambda t: fmp.one("shares-float", symbol=t), FLOW_ETFS, workers=8)
     inf = fmp.pmap(lambda t: fmp.one("etf/info", symbol=t), FLOW_ETFS, workers=8)
-    day = today.isoformat()
+    day = trading_day(today).isoformat()
     for t in FLOW_ETFS:
         s, i = sh.get(t) or {}, inf.get(t) or {}
         so, nav = s.get("outstandingShares"), i.get("nav")
         if not so or not nav:
             continue
+        d = nav_date(t, nav, day)
         h = H.setdefault(t, [])
-        if h and h[-1][0] == day:
-            h[-1] = [day, so, nav, i.get("assetsUnderManagement")]
-        elif not h or h[-1][1] != so or h[-1][2] != nav:      # record only when FMP's figures moved (skips stale days)
-            h.append([day, so, nav, i.get("assetsUnderManagement")])
+        if h and trading_day(h[-1][0]).isoformat() >= d:
+            if h[-1][1] != so or h[-1][2] != nav:
+                h[-1] = [max(trading_day(h[-1][0]).isoformat(), d), so, nav, i.get("assetsUnderManagement")]
+        else:
+            h.append([d, so, nav, i.get("assetsUnderManagement")])
         H[t] = h[-260:]
-    save_json(FLOW_FILE, {"at": now_iso(), "h": H})
-    rows = []
-    for t, h in H.items():
-        if len(h) < 2:
-            rows.append({"t": t, "aum": h[-1][3] if h else None, "n": len(h), "since": h[0][0] if h else None}); continue
-        def flow(k):
-            j = max(0, len(h) - 1 - k)
-            return sum((h[i][1] - h[i - 1][1]) * h[i][2] for i in range(j + 1, len(h)))
-        rows.append({"t": t, "aum": h[-1][3], "n": len(h), "f1": flow(1), "f5": flow(5), "f20": flow(20), "since": h[0][0], "asOf": h[-1][0]})
-    return {"rows": rows, "since": min((h[0][0] for h in H.values() if h), default=None)}
+    # the fund companies' own share counts, from the product page FMP lists for each fund
+    got = fmp.pmap(lambda t: issuer_reading(t, (inf.get(t) or {}).get("website")), FLOW_ETFS, workers=6)
+    for t in FLOW_ETFS:
+        g = got.get(t)
+        if not g:
+            continue
+        px = nav_close(t, g["d"])
+        rows = I.setdefault(t, [])
+        if rows and rows[-1][0] == g["d"]:
+            rows[-1] = [g["d"], g["sh"], px, g["src"]]
+        elif not rows or rows[-1][0] < g["d"]:
+            rows.append([g["d"], g["sh"], px, g["src"]])
+        I[t] = rows[-260:]
+    save_json(FLOW_FILE, {"at": now_iso(), "h": H, "iss": I})
+    out = flow_rows(H, today)
+    out["iss"] = issuer_rows(I)
+    return out
+
+
+def nav_close(t, d):
+    s = load_json(DATA / "prices" / f"{t}.json", None) or {}
+    for dd, c in zip(reversed(s.get("d") or []), reversed(s.get("c") or [])):
+        if dd <= d:
+            return c
+    return None
+
+
+def issuer_rows(I):
+    """Flows from the fund companies' own share counts: change in shares between readings x the fund's closing price
+    on the later date (a close stands in for NAV; they differ by a few basis points)."""
+    out = {}
+    for t, h in I.items():
+        if not h:
+            continue
+        r = {"asOf": h[-1][0], "sh": h[-1][1], "src": h[-1][3], "n": len(h)}
+        for k in (1, 5, 20):
+            if len(h) < 2:
+                break
+            cut = weekdays_back(h[-1][0], k).isoformat()
+            idx = [i for i in range(1, len(h)) if h[i][0] > cut and h[i][2]]
+            if idx:
+                r[f"f{k}"] = sum((h[i][1] - h[i - 1][1]) * h[i][2] for i in idx)
+                r[f"f{k}From"] = h[idx[0] - 1][0]
+        out[t] = r
+    return out
 
 
 MEMBER_COLS = ["t", "nm", "sec", "px", "chg", "vol", "dv", "d20", "d50", "d200", "offHi", "nh", "nl"]
@@ -588,7 +758,7 @@ def build_breadth(today):
 
 def cboe_day(d):
     try:
-        r = requests.get(CBOE.format(d=d), timeout=20, headers={"User-Agent": "Mozilla/5.0 (DMWP research robot)"})
+        r = requests.get(CBOE.format(d=d), timeout=20, headers={"User-Agent": "Mozilla/5.0 (Research Terminal robot)"})
         if r.status_code != 200 or not r.headers.get("content-type", "").startswith("application/json"):
             return None
         p = parse_cboe(r.json())

@@ -21,12 +21,22 @@ Printed guide: [SETUP.md](SETUP.md).
 | Daily prices, total returns, mutual fund NAVs | Tiingo (your free key), Yahoo Finance as backup |
 | Real-time quotes, search, earnings calendar | Finnhub (your free key) |
 | Economic indicators, credit spreads, Treasury yields | FRED / U.S. Treasury (public) |
+| Dividends, capital gains, splits (used to check and rebuild total returns) | Yahoo Finance |
 | World indexes, futures, FX, crypto, VIX family | Yahoo Finance |
+| Fund holdings | State Street, Invesco and Vanguard files; Yahoo Finance top 10 for other funds |
+| Fed decisions since 1995, Treasury yields back to 1962 | Federal Reserve, FRED |
 | Futures positioning | CFTC Commitments of Traders (public) |
 | Put/call ratios | Cboe daily market statistics |
 | Bonds & CDs by CUSIP | TreasuryDirect, OpenFIGI |
 
-Optional paid upgrades, entered in the app's Settings: FMP (fund holdings, company research, screener,
-13F/insiders/Congress) and Massive (options / dealer gamma).
+Optional, entered in the app's Settings: Tradytics (free plan: options flow and dealer gamma), an AI key for *Ask about
+this page* and Ask Jeeves (OpenRouter has free models), and two paid feeds: FMP (full fund holdings, company research,
+screeners, calendars, 13F/insiders/Congress, filings) and Massive (options).
+
+## Updates
+
+The app page updates itself. Your data robot is the copy of `scripts/` and the schedules made when you created your
+repo, so it updates when you say so: **Setup & keys → Update my robot** appears when a newer version exists. It replaces
+only the robot's own files, in one commit. Your models, watchlists, keys and data are not touched.
 
 Free data plans are for personal use: use your own keys and don't redistribute data.

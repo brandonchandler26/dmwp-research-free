@@ -26,7 +26,8 @@ async function wlCalc(t, bench) {
   const o = { s, n, last };
   // returns series (daily, total return)
   const r = new Array(n).fill(null); for (let i = 1; i < n; i++) r[i] = ac[i] / ac[i - 1] - 1;
-  const from = (yrs) => { const i0 = wd.before(d, wd.shift(last, 0, yrs)) + 1; return d[0] <= wd.shift(last, 0, yrs) ? Math.max(1, i0) : null; };
+  // first return index of a trailing window; anchored on the close on/before the same date back (same rule as every return column)
+  const from = (yrs) => { const i0 = wd.onOrBefore(d, wd.shift(last, 0, yrs)) + 1; return d[0] <= wd.shift(last, 0, yrs) ? Math.max(1, i0) : null; };
   const std = a => { const m = a.reduce((x, y) => x + y, 0) / a.length; return Math.sqrt(a.reduce((x, y) => x + (y - m) ** 2, 0) / (a.length - 1)); };
   const vol = yrs => { const i0 = from(yrs); return i0 ? std(r.slice(i0)) * Math.sqrt(252) : null; };
   o.vol1 = vol(1); o.vol3 = vol(3); o.vol5 = vol(5);
@@ -58,6 +59,9 @@ async function wlCalc(t, bench) {
     }
     // monthly up/down capture
     const me = []; for (let i = i0; i < n; i++) if (i === n - 1 || d[i].slice(0, 7) !== d[i + 1].slice(0, 7)) me.push(i);
+    { const [Y, M, Dd] = d[n - 1].split('-').map(Number), dim = new Date(Date.UTC(Y, M, 0)).getUTCDate(); let full = true;   // complete months only (audit Dec 20, 2026)
+      for (let k = Dd + 1; k <= dim; k++) { const w = new Date(Date.UTC(Y, M - 1, k)).getUTCDay(); if (w > 0 && w < 6) { full = false; break; } }
+      if (!full && me[me.length - 1] === n - 1) me.pop(); }
     let up = [0, 0, 0], dn = [0, 0, 0];
     for (let k = 1; k < me.length; k++) {
       const a0 = d[me[k - 1]], a1 = d[me[k]]; const bi0 = wd.onOrBefore(b.d, a0), bi1 = wd.onOrBefore(b.d, a1); if (bi0 < 0 || bi1 <= bi0) continue;
@@ -79,7 +83,7 @@ async function wlCalc(t, bench) {
   // ATR 14 (Wilder) as % of price
   if (s.h && s.l) { let atr = null; for (let i = Math.max(1, n - 200); i < n; i++) { const tr = Math.max((s.h[i] ?? c[i]) - (s.l[i] ?? c[i]), Math.abs((s.h[i] ?? c[i]) - c[i - 1]), Math.abs((s.l[i] ?? c[i]) - c[i - 1])); atr = atr === null ? tr : (atr * 13 + tr) / 14; } o.atrPct = atr / c[n - 1]; }
   // 52-week range (intraday highs/lows where available)
-  const y0 = Math.max(0, wd.before(d, wd.shift(last, 0, 1)) + 1);
+  const y0 = Math.max(0, wd.onOrBefore(d, wd.shift(last, 0, 1)) + 1);   // same 52-week window as every other page
   const hh = (s.h || c).slice(y0).map((v, i) => v ?? c[y0 + i]), ll = (s.l || c).slice(y0).map((v, i) => v ?? c[y0 + i]);
   o.hi52 = Math.max(...hh); o.lo52 = Math.min(...ll);
   const v = s.v || []; const vv = v.slice(-63).filter(isNum); o.avgVol3m = vv.length ? vv.reduce((a, b) => a + b, 0) / vv.length : null; o.vol = v[n - 1];
@@ -120,24 +124,25 @@ function wlLive(o, q) {
    g = group, k = kind (pct | p | x | big | int | txt | date | spark | bar | yn), c = color up/down, h = heat scale,
    desc = shown in the column picker. get(x) receives { t, o (calc), L (live), q (quote), m (meta), tr (total-return flag), B (benchmark live), note } */
 const YR = new Date().getFullYear();
+const wlTtmYld = x => x.m && /^TTM distributions/.test(x.m.yieldSrc || '') && isNum(x.m.yield) ? x.m.yield : x.o.ttmYld;
 const WCOLS = [
   // Price & trading
   { id: 'name', g: 'Price & trading', l: 'Name', k: 'txt', desc: 'Fund / company name', get: x => nameOf(x.t) },
   { id: 'last', g: 'Price & trading', l: 'Last', k: 'p', desc: 'Latest price (real-time with Finnhub key, else 15-min delayed; funds = NAV)', get: x => x.L.price },
   { id: 'chg', g: 'Price & trading', l: 'Chg', k: 'p', c: 1, sign: 1, desc: 'Price change on the day', get: x => x.q && isNum(x.q.chg) ? x.q.chg : x.o.s.c[x.o.n - 1] - x.o.s.c[x.o.n - 2] },
   { id: 'd1', g: 'Price & trading', l: 'Chg %', k: 'pct', c: 1, h: .03, desc: '% change on the day', get: x => x.q && isNum(x.q.pct) ? x.q.pct : x.o.s.c[x.o.n - 1] / x.o.s.c[x.o.n - 2] - 1 },
-  { id: 'ext', g: 'Price & trading', l: 'Pre/Post', k: 'pct', c: 1, desc: 'Pre-market or after-hours move vs the regular-session price', get: x => x.q && x.q.ext ? x.q.ext.pct : null },
+  { id: 'ext', g: 'Price & trading', l: 'Pre/Post', k: 'pct', c: 1, desc: 'Pre-market, after-hours or overnight move vs the regular-session price', get: x => x.q && x.q.ext ? x.q.ext.pct : null },
   { id: 'extp', g: 'Price & trading', l: 'Pre/Post price', k: 'p', desc: `Latest pre-market (${etClock(240, false)}–${etClock(570)}) or after-hours (${etClock(960, false)}–${etClock(1200)}) trade price, stocks and ETFs`, get: x => x.q && x.q.ext ? x.q.ext.p : null },
-  { id: 'extchg', g: 'Price & trading', l: 'Pre/Post chg', k: 'p', c: 1, sign: 1, desc: 'Pre-market or after-hours price minus the regular-session price, in dollars', get: x => x.q && x.q.ext ? x.q.ext.chg : null },
-  { id: 'extwhen', g: 'Price & trading', l: 'Pre/Post time', k: 'txt', desc: 'Which session (Pre or After) and the time of that trade, in your time zone (Settings)', get: x => { const e = x.q && x.q.ext; if (!e) return null; const tm = e.ts ? new Date(e.ts * 1000).toLocaleTimeString('en-US', { timeZone: TZ(), hour: 'numeric', minute: '2-digit' }) : ''; return `${e.kind === 'pre' ? 'Pre' : e.kind === 'post' ? 'After' : 'Ext'}${tm ? ' ' + tm : ''}`; } },
+  { id: 'extchg', g: 'Price & trading', l: 'Pre/Post chg', k: 'p', c: 1, sign: 1, desc: 'Pre-market, after-hours or overnight price minus the regular-session price, in dollars', get: x => x.q && x.q.ext ? x.q.ext.chg : null },
+  { id: 'extwhen', g: 'Price & trading', l: 'Pre/Post time', k: 'txt', desc: 'Which session (Pre, After or Overnight) and the time of that trade, in your time zone (Settings)', get: x => { const e = x.q && x.q.ext; if (!e) return null; const tm = e.ts ? new Date(e.ts * 1000).toLocaleTimeString('en-US', { timeZone: TZ(), hour: 'numeric', minute: '2-digit' }) : ''; return `${extLabel(e.kind, 1)}${tm ? ' ' + tm : ''}`; } },
   { id: 'asof', g: 'Price & trading', l: 'As of', k: 'date', desc: 'Date of the latest price', get: x => x.L.asOf },
   { id: 'vol', g: 'Price & trading', l: 'Volume', k: 'big', desc: 'Last session volume', get: x => x.o.vol },
   { id: 'avgvol', g: 'Price & trading', l: 'Avg vol 3M (sh)', k: 'big', desc: 'Average daily volume in shares, last 3 months', get: x => x.o.avgVol3m },
   { id: 'avgdvol', g: 'Price & trading', l: 'Avg $ vol 3M', k: 'big$', desc: 'Average daily dollar volume (shares × price), last 3 months — under $1M means thinly traded', get: x => isNum(x.o.avgVol3m) && isNum(x.L.price) ? x.o.avgVol3m * x.L.price : null },
   { id: 'relvol', g: 'Price & trading', l: 'Rel vol', k: 'x', desc: 'Last session volume ÷ 3-month average (above 1.5 = unusual activity)', get: x => x.o.vol && x.o.avgVol3m ? x.o.vol / x.o.avgVol3m : null },
   { id: 'dollarvol', g: 'Price & trading', l: '$ Vol 20D', k: 'big', desc: 'Average daily dollar volume, 20 days (liquidity)', get: x => x.o.dollarVol },
-  { id: 'hi52', g: 'Price & trading', l: '52W high', k: 'p', desc: '52-week high', get: x => x.o.hi52 },
-  { id: 'lo52', g: 'Price & trading', l: '52W low', k: 'p', desc: '52-week low', get: x => x.o.lo52 },
+  { id: 'hi52', g: 'Price & trading', l: '52W high', k: 'p', desc: '52-week high (intraday highs, from FMP daily bars)', get: x => x.o.hi52 },
+  { id: 'lo52', g: 'Price & trading', l: '52W low', k: 'p', desc: '52-week low (intraday lows, from FMP daily bars)', get: x => x.o.lo52 },
   { id: 'offhi', g: 'Price & trading', l: 'vs 52W hi', k: 'pct', c: 1, desc: '% below the 52-week high', get: x => x.L.price / x.o.hi52 - 1 },
   { id: 'offlo', g: 'Price & trading', l: 'vs 52W lo', k: 'pct', c: 1, desc: '% above the 52-week low', get: x => x.L.price / x.o.lo52 - 1 },
   { id: 'range52', g: 'Price & trading', l: '52W range', k: 'bar', desc: 'Where the price sits in its 52-week range', get: x => (x.L.price - x.o.lo52) / ((x.o.hi52 - x.o.lo52) || 1) },
@@ -193,6 +198,7 @@ const WCOLS = [
   { id: 'macd', g: 'Technicals', l: 'MACD', k: 'macd', desc: 'MACD vs its signal line: bullish when above', get: x => x.o.macdHist },
   { id: 'pctb', g: 'Technicals', l: 'Boll %B', k: 'x', desc: 'Position within Bollinger Bands (0 = lower band, 1 = upper band)', get: x => x.o.bbU && x.o.bbL ? (x.L.price - x.o.bbL) / (x.o.bbU - x.o.bbL) : null },
   { id: 'atr', g: 'Technicals', l: 'ATR %', k: 'pct', sign: 0, desc: 'Average true range (14-day) as % of price — typical daily swing', get: x => x.o.atrPct },
+  { id: 'spark1d', g: 'Price & trading', l: 'Today', k: 'day', desc: "Today's price line vs. the prior close (dotted), green when up on the day, red when down — like the iOS Stocks app", get: x => x.t },
   { id: 'spark3m', g: 'Technicals', l: '3M trend', k: 'spark', desc: '3-month price sparkline', get: x => x.o.spark3m },
   { id: 'spark1y', g: 'Technicals', l: '1Y trend', k: 'spark', desc: '1-year price sparkline', get: x => x.o.spark1y },
   // Fund & company details
@@ -203,8 +209,10 @@ const WCOLS = [
   { id: 'industry', g: 'Details', l: 'Industry', k: 'txt', desc: 'Industry (stocks)', get: x => x.m.industry },
   { id: 'er', g: 'Details', l: 'Exp ratio', k: 'w', desc: 'Net expense ratio (FMP fund data; Yahoo where FMP has none)', get: x => x.m.erPct ?? (isNum(x.m.erNet) ? x.m.erNet : null) },
   { id: 'yld', g: 'Details', l: 'Yield', k: 'pctn', desc: 'Trailing-12-month yield as published (funds) / dividend yield (stocks)', get: x => x.m.yield ?? x.m.divYield ?? (isNum(x.m.divYield2) ? x.m.divYield2 / 100 : null) },
-  { id: 'ttmyld', g: 'Details', l: 'TTM dist. yld', k: 'pctn', desc: 'Distributions paid over the last 12 months ÷ price — computed from total vs price return, so it works for every fund', get: x => x.o.ttmYld },
-  { id: 'netyld', g: 'Details', l: 'Yield − ER', k: 'pctn', desc: 'TTM distribution yield minus expense ratio', get: x => { const e = x.m.erPct ?? x.m.erNet; return isNum(x.o.ttmYld) && isNum(e) ? x.o.ttmYld - e / 100 : null; } },
+  // audit Dec 20, 2026: total-return growth ÷ price growth − 1 compounds and measures payouts against older prices (EWY
+  // 13.04% vs 4.77%); the robot's TTM distributions ÷ price is used, the old estimate only where there are no records
+  { id: 'ttmyld', g: 'Details', l: 'TTM dist. yld', k: 'pctn', desc: 'Distributions that went ex in the last 12 months ÷ price (from the dividend records; funds without records: estimated from total vs price return)', get: x => wlTtmYld(x) },
+  { id: 'netyld', g: 'Details', l: 'Yield − ER', k: 'pctn', desc: 'TTM distribution yield minus expense ratio', get: x => { const e = x.m.erPct ?? x.m.erNet, y = wlTtmYld(x); return isNum(y) && isNum(e) ? y - e / 100 : null; } },
   { id: 'aum', g: 'Details', l: 'AUM / Mkt cap', k: 'big$', desc: 'Fund assets, or market cap for stocks', get: x => x.m.aum ?? x.m.mcap },
   { id: 'pe', g: 'Details', l: 'P/E', k: 'x1', desc: 'Price ÷ trailing earnings. Funds: harmonic average of the holdings (FMP holdings × TTM ratios, Morningstar method)', get: x => x.m.pe ?? (x.m.eq && x.m.eq['Price/Earnings'] ? 1 / x.m.eq['Price/Earnings'] : null) },
   { id: 'fpe', g: 'Details', l: 'Fwd P/E', k: 'x1', desc: 'Price ÷ next-year estimated earnings (stocks)', get: x => x.m.fpe },
@@ -217,7 +225,7 @@ const WCOLS = [
   { id: 'nmgn', g: 'Details', l: 'Net margin', k: 'pctn', desc: 'Weighted net profit margin of the holdings (FMP)', get: x => x.m.netMargin ?? null },
   { id: 'scov', g: 'Details', l: 'Stats coverage', k: 'w', desc: 'Share of the fund the P/E etc. are based on (holdings matched to FMP ratios)', get: x => x.m.statsCov ?? null },
   { id: 'epsg', g: 'Details', l: 'EPS gr 3Y', k: 'w', desc: '3-year earnings growth of the holdings (equity funds)', get: x => x.m.eq ? x.m.eq['3 Year Earnings Growth'] : null },
-  { id: 'incep', g: 'Details', l: 'Inception', k: 'date', desc: 'Fund inception date (or start of price history)', get: x => x.m.incepDate || (x.m.inception ? new Date(x.m.inception * 1000).toISOString().slice(0, 10) : x.o.s.d[0]) },
+  { id: 'incep', g: 'Details', l: 'Inception', k: 'date', desc: 'Fund inception date (or start of price history); a converted mutual fund shows the predecessor fund\'s date — see History from', get: x => x.m.incepDate || (x.m.inception ? new Date(x.m.inception * 1000).toISOString().slice(0, 10) : x.o.s.d[0]) },
   { id: 'age', g: 'Details', l: 'Age (yrs)', k: 'x1', desc: 'Years since inception', get: x => wd.years(x.m.incepDate || (x.m.inception ? new Date(x.m.inception * 1000).toISOString().slice(0, 10) : x.o.s.d[0]), x.L.asOf) },
   { id: 'hist', g: 'Details', l: 'History from', k: 'date', desc: 'First date of price history in the data set (matters for backtests)', get: x => x.o.s.d[0] },
   { id: 'exch', g: 'Details', l: 'Exchange', k: 'txt', desc: 'Listing exchange', get: x => x.m.exch },
@@ -281,6 +289,7 @@ function wlCell(col, v, x) {
     case 'date': return `<td class="txt">${v ? esc(new Date(v + 'T12:00:00Z').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: '2-digit', timeZone: 'UTC' })) : '—'}</td>`;
     case 'txt': return `<td class="txt l wtxt" title="${esc(v || '')}">${esc(v || '—')}</td>`;
     case 'spark': return `<td>${sparkSVG(v, 84, 22)}</td>`;
+    case 'day': return `<td class="dspk" data-t="${esc(v)}">${DAYSPK[v + '|84'] || ''}</td>`;
     case 'bar': return `<td>${n ? `<span class="rbar" title="${(v * 100).toFixed(0)}% of range"><i style="left:${Math.max(0, Math.min(100, v * 100)).toFixed(0)}%"></i></span>` : '—'}</td>`;
     case 'cross': return `<td class="txt">${v === 1 ? '<span class="up">Golden</span>' : v === -1 ? '<span class="down">Death</span>' : '—'}${isNum(x.o.crossAge) ? ` <span class="muted tiny">${x.o.crossAge}d</span>` : ''}</td>`;
     case 'rsi': return `<td class="${v >= 70 ? 'down' : v <= 30 ? 'up' : ''}">${n ? v.toFixed(0) : '—'}</td>`;
@@ -290,7 +299,7 @@ function wlCell(col, v, x) {
   }
   return `<td>${esc(String(v ?? '—'))}</td>`;
 }
-const isNumCol = c => !['txt', 'date', 'spark', 'cross', 'macd', 'note'].includes(c.k);
+const isNumCol = c => !['txt', 'date', 'spark', 'day', 'cross', 'macd', 'note'].includes(c.k);
 
 /* ---- the page ---- */
 /* Every model is also a watchlist group: its current holdings (composites looked through), kept in step with
@@ -403,16 +412,17 @@ async function vWatch() {
         if (ed.dataset.edit === 'note') { const v = await ask(`Note for ${t}`, nt.note || ''); if (v !== null) { nt.note = v; persist(); draw(); } }
         else { const v = await ask(`Target price for ${t}`, nt.target ?? ''); if (v !== null) { nt.target = v === '' ? null : +String(v).replace(/[$,]/g, ''); persist(); draw(); } }
         return; }
-      if (e.target.dataset.rm || e.target.closest('a')) return; nav('#/chart/' + encodeURIComponent(t));
+      if (e.target.dataset.rm || e.target.closest('a')) return; openT(t);
     });
     if (wl.virtual) $$('#wlT [data-rm]').forEach(b => b.remove());
     $$('[data-rm]').forEach(b => b.onclick = e => { e.stopPropagation(); wl.tickers = wl.tickers.filter(x => x !== b.dataset.rm); saveWS(); vWatch(); });
     WL_LAST = { cols, data, label, bench };
+    $$('#wlT td.dspk').forEach(td => { const t = td.dataset.t, x = data.find(r => r.t === t); daySpark(td, t, 84, 22, x && x.x && x.x.q); });
   }
   await draw();
   { const route0 = location.hash; metaFill(wl.tickers).then(n => { if (n && location.hash === route0) draw(); }); }   // names for tickers loaded on demand
-  $('#wlCsv').onclick = () => { const L = WL_LAST; if (!L) return; const lines = [['Ticker', 'Name', ...L.cols.map(L.label)].join(',')].concat(L.data.map(r => [r.t, '"' + (nameOf(r.t) || '').replace(/"/g, '""') + '"', ...L.cols.map((c, i) => { const v = r.vals ? r.vals[i] : ''; return c.k === 'spark' ? '' : isNum(v) ? (['pct', 'pctn'].includes(c.k) ? (v * 100).toFixed(4) : v) : '"' + String(v ?? '').replace(/"/g, '""') + '"'; })].join(','))); const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([lines.join('\n')], { type: 'text/csv' })); a.download = `${wl.name} - ${view.name}.csv`; a.click(); };
-  const setNote = () => { const el = $('#wlNote'); if (el) el.innerHTML = `${tr ? 'Returns are total return (dividends reinvested)' : 'Returns are price only'}; 1Y and longer use the same calendar date, and 2Y+ are annualized. ${(() => { const st = FMPX.status(); return FMPX.key() || !WS.settings.finnhub ? (st.ok ? st.msg : `<b class="down">⚠ ${esc(st.msg)}</b>`) : 'Prices refresh every 20 seconds (Finnhub) and are folded into today\'s WTD/MTD/QTD/YTD.'; })()} Mutual funds show end-of-day NAV. Hover or long-press a column header to see what it means. Relative and beta columns use ${esc(bench)}.`; }; setNote();
+  $('#wlCsv').onclick = () => { const L = WL_LAST; if (!L) return; const lines = [['Ticker', 'Name', ...L.cols.map(L.label)].join(',')].concat(L.data.map(r => [r.t, '"' + (nameOf(r.t) || '').replace(/"/g, '""') + '"', ...L.cols.map((c, i) => { const v = r.vals ? r.vals[i] : ''; return c.k === 'spark' || c.k === 'day' ? '' : isNum(v) ? (['pct', 'pctn'].includes(c.k) ? (v * 100).toFixed(4) : v) : '"' + String(v ?? '').replace(/"/g, '""') + '"'; })].join(','))); const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([lines.join('\n')], { type: 'text/csv' })); a.download = `${wl.name} - ${view.name}.csv`; a.click(); };
+  const setNote = () => { const el = $('#wlNote'); if (el) el.innerHTML = `${tr ? 'Returns are total return (dividends reinvested)' : 'Returns are price only'}; 1Y and longer use the same calendar date, and 2Y+ are annualized. How each column is calculated: returns ${mi('ret.period')} risk ${mi('vol')} technicals ${mi('sma')} 52-week ${mi('hi52.intra')} · <a href="#/methodology">all methods</a>. ${(() => { const st = FMPX.status(); return FMPX.key() || !WS.settings.finnhub ? (st.ok ? st.msg : `<b class="down">⚠ ${esc(st.msg)}</b>`) : 'Prices refresh every 20 seconds (Finnhub) and are folded into today\'s WTD/MTD/QTD/YTD.'; })()} Mutual funds show end-of-day NAV. Hover or long-press a column header to see what it means. Relative and beta columns use ${esc(bench)}.`; }; setNote();
   QW.watch(wl.tickers);
   clearInterval(window._wlT); window._wlT = setInterval(() => { if (location.hash !== route) return clearInterval(window._wlT); draw().then(setNote); }, 20000);
   if (missing.length) { $('#wlNote').insertAdjacentHTML('beforebegin', '<div id="wlLoad"></div>'); loadPanel($('#wlLoad'), missing, () => { for (const t of missing) for (const k of Object.keys(WLC)) if (k.startsWith(t + '|')) delete WLC[k]; vWatch(); }); }

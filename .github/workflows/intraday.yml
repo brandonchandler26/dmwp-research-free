@@ -3,6 +3,8 @@ name: Intraday (hourly in market hours)
 on:
   schedule:
     - cron: "35 14-21 * * 1-5"     # hourly during U.S. trading hours (free Actions minutes)
+  repository_dispatch:
+    types: [refresh]   # the app's "Fresh data" button
   workflow_dispatch:
   push:
     paths: [".github/workflows/intraday.yml", "scripts/fetch_intraday.py", "scripts/fetch_overnight.py", "scripts/fetch_hyperliquid.py", "scripts/fmp.py", "scripts/fetch_market.py"]
@@ -14,6 +16,9 @@ concurrency:
 permissions:
   contents: write
   issues: write
+
+env:
+  DATA_KEY: ${{ secrets.DATA_KEY }}   # seals licensed data files (scripts/vault.py); unset = plain files
 
 jobs:
   run:
@@ -28,6 +33,9 @@ jobs:
           STOCK=0; FUT=0
           # stock pre-market, regular and after-hours: 4:00am–8:15pm ET, Mon–Fri
           if [ "$D" -le 5 ] && [ "$H" -ge 0400 ] && [ "$H" -le 2015 ]; then STOCK=1; fi
+          # 23/5 overnight session (from Dec 6, 2026): Sun–Thu 9:00pm – Fri 4:00am ET
+          if [ "$D" -le 5 ] && [ "$H" -lt 0400 ]; then STOCK=1; fi
+          if { [ "$D" -eq 7 ] || [ "$D" -le 4 ]; } && [ "$H" -ge 2100 ]; then STOCK=1; fi
           # CME Globex: Sun 6pm – Fri 5pm ET, daily break 5–6pm
           if [ "$D" -eq 7 ] && [ "$H" -ge 1800 ]; then FUT=1; fi
           if [ "$D" -ge 1 ] && [ "$D" -le 4 ] && { [ "$H" -lt 1700 ] || [ "$H" -ge 1800 ]; }; then FUT=1; fi
@@ -60,6 +68,12 @@ jobs:
         env:
           FMP_API_KEY: ${{ secrets.FMP_API_KEY }}
         run: python scripts/fetch_market.py fast
+      - name: FOMC decision-day clock (picks up the 2:00 pm ET decision; does nothing on other days)
+        if: steps.gate.outputs.stock == '1'
+        env:
+          FMP_API_KEY: ${{ secrets.FMP_API_KEY }}
+        run: python scripts/fetch_fomc.py --if-due
+        continue-on-error: true
       - name: Price / big-move alerts
         if: steps.gate.outputs.stock == '1'
         continue-on-error: true

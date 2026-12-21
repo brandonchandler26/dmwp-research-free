@@ -4,7 +4,7 @@
 set -u
 MSG="$1"; shift || true
 PATHS="${*:-data}"
-git config user.name "dmwp-data-robot"
+git config user.name "data-robot"
 git config user.email "actions@users.noreply.github.com"
 git add $PATHS
 git diff --cached --quiet && { echo "nothing to commit"; exit 0; }

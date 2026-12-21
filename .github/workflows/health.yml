@@ -1,8 +1,8 @@
-name: Data health watchdog (hourly)
+name: Data health watchdog (twice a day)
 
 on:
   schedule:
-    - cron: "7 13,22 * * 1-5"
+    - cron: "7 17,23 * * 1-5"
   workflow_dispatch:
   push:
     paths: ["scripts/health_check.py", ".github/workflows/health.yml"]
@@ -16,6 +16,9 @@ permissions:
   issues: write
   actions: write
 
+env:
+  DATA_KEY: ${{ secrets.DATA_KEY }}   # seals licensed data files (scripts/vault.py); unset = plain files
+
 jobs:
   check:
     if: github.repository != 'brandonchandler26/dmwp-research-free'
@@ -26,6 +29,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - run: pip install cryptography
       - name: Check every dataset
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

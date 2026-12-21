@@ -1,9 +1,13 @@
-/* ===== DMWP Research — core: utils, workspace, data layer, demo data, indicators, portfolio engine ===== */
+/* ===== Research Terminal — core: utils, workspace, data layer, demo data, indicators, portfolio engine ===== */
 'use strict';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const EDITION = /*EDITION*/'full';
+/* Free edition: name the feed the numbers really came from. feed(full, free) gives the second text unless that copy's
+   robot is running on an FMP key of its own; the full edition always gets the first. */
+const freeFeed = () => EDITION === 'free' && !((((D.status || {}).prices || {}).sources || {}).FMP > 0);
+const feed = (full, free) => freeFeed() ? free : full;
 /* Storage is per web address, and both editions are served from the same github.io address: the free edition keeps
    everything (keys, settings, models) under its own prefix so it never sees the full edition's keys or data. */
 const LSK = k => EDITION === 'free' && k.startsWith('dmwp:') ? 'rt:' + k.slice(5) : k;
@@ -42,7 +46,7 @@ const fmt = {
   x(v, d = 2) { return isNum(v) ? v.toFixed(d) : '—'; },
 };
 const cls = v => !isNum(v) || v === 0 ? '' : v > 0 ? 'up' : 'down';
-const heat = (v, scale = 0.1) => { if (!isNum(v)) return ''; const a = Math.min(1, Math.abs(v) / scale) * 0.32; return `background:${v >= 0 ? `rgba(31,138,76,${a})` : `rgba(192,57,43,${a})`}`; };
+const heat = (v, scale = 0.1) => { if (!isNum(v)) return ''; const a = (Math.min(1, Math.abs(v) / scale) * 0.32).toFixed(3); return `background:${v >= 0 ? `rgba(31,138,76,${a})` : `rgba(192,57,43,${a})`};color:var(--ink)`; };
 function toast(msg, ms = 2600) { const d = document.createElement('div'); d.className = 'toast'; d.textContent = msg; document.body.appendChild(d); setTimeout(() => d.remove(), ms); }
 /* In-page dialogs (browser prompt/confirm are blocked in some embedded viewers) */
 function dlg(html, buttons) {
@@ -63,8 +67,14 @@ const choose = (title, opts) => dlg(`<h3>${esc(title)}</h3><select class="in" st
 const debounce = (f, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => f(...a), ms); }; };
 const safeT = t => t.replace('^', '_').replace('/', '-');
 const nyNow = () => new Date(new Date().toLocaleString('en-US', { timeZone: 'America/New_York' }));
-function marketOpen() { const n = nyNow(), d = n.getDay(), m = n.getHours() * 60 + n.getMinutes(); return d >= 1 && d <= 5 && m >= 570 && m < 960; }
-const ymd = d => d.toISOString().slice(0, 10);
+/* NYSE holidays / early closes from the robot (FMP holidays-by-exchange); D.hol = { 'YYYY-MM-DD': {closed, close} } */
+const isHoliday = ymd => !!(D.hol && D.hol[ymd] && D.hol[ymd].closed);
+function marketOpen() { const n = nyNow(), d = n.getDay(), m = n.getHours() * 60 + n.getMinutes(), e = etParts(Date.now() / 1000); return d >= 1 && d <= 5 && !isHoliday(e.date) && m >= 570 && m < (earlyCloseMin(e.date) || 960); }
+/* A date-only value (UTC midnight, as Date.parse('YYYY-MM-DD') gives) prints as is; any other moment prints as the New
+   York calendar date, so "today" no longer turns into tomorrow after 6 pm Central (audit M8, Dec 20, 2026). */
+const ymd = d => (d.getUTCHours() || d.getUTCMinutes() || d.getUTCSeconds() || d.getUTCMilliseconds()) ? d.toLocaleDateString('en-CA', { timeZone: 'America/New_York' }) : d.toISOString().slice(0, 10);
+/* 13-week T-bill: ^IRX is quoted on a discount basis; as a yield it is 365·d / (360 − 91·d) (audit L1) */
+const irxYield = pct => { const d = (+pct || 0) / 100; return d > 0 ? 365 * d / (360 - 91 * d) : d; };
 
 /* ---------- Workspace (models, watchlists, settings) ---------- */
 const DEFAULT_WS = {
@@ -80,13 +90,16 @@ const DEFAULT_WS = {
     { id: 'w3', name: 'Macro', tickers: ['SPY', 'QQQ', 'IWM', 'EFA', 'EEM', 'AGG', 'TLT', 'HYG', 'GLD', 'USO', 'UUP', '^VIX', '^TNX'] },
   ],
   holdingsTrack: [],
-  settings: { theme: 'light', finnhub: '', fmp: '', gh: { owner: '', repo: '', branch: 'main', token: '', auto: true } }
+  settings: { theme: 'auto', finnhub: '', fmp: '', gh: { owner: '', repo: '', branch: 'main', token: '', auto: true } }
 };
 let WS = LS.get('dmwp:ws', null) || JSON.parse(JSON.stringify(DEFAULT_WS));
 WS.settings = Object.assign({}, DEFAULT_WS.settings, WS.settings || {});
 WS.settings.gh = Object.assign({}, DEFAULT_WS.settings.gh, WS.settings.gh || {});
 WS.holdingsTrack = WS.holdingsTrack || [];
 WS.tomb = WS.tomb || {};
+WS.cmpSnaps = WS.cmpSnaps || [];
+WS.assets = WS.assets || [];
+WS.distSplits = WS.distSplits || [];   // short/long-term capital-gain splits typed in from a fund company's notice: {id, t, ex, st, lt}   // custom assets (#CODE): valuation series for anything without a market feed
 /* ---------- Workspace safety: change stamps, tombstones, version history ----------
    Every model/watchlist carries u = last-edit time; deleted ids leave a tombstone, so two devices can be
    merged without losing either side's work (newest edit wins per item; nothing is silently dropped). */
@@ -95,7 +108,7 @@ const WSX = {
   sig(x) { const { u, ...rest } = x; return JSON.stringify(rest); },
   stamp() {
     const now = Date.now(), cur = {};
-    for (const x of [...WS.models, ...WS.watchlists, ...(WS.wlViews || []), ...(WS.alerts || [])]) { if (!x.id) x.id = uid(); const s = WSX.sig(x); cur[x.id] = s; if (WSX.last && WSX.last[x.id] !== s) x.u = now; if (!x.u) x.u = WSX.last ? now : 1; }
+    for (const x of [...WS.models, ...WS.watchlists, ...(WS.wlViews || []), ...(WS.alerts || []), ...(WS.jeeves || []), ...(WS.cmpSnaps || []), ...(WS.assets || []), ...(WS.distSplits || [])]) { if (!x.id) x.id = uid(); const s = WSX.sig(x); cur[x.id] = s; if (WSX.last && WSX.last[x.id] !== s) x.u = now; if (!x.u) x.u = WSX.last ? now : 1; }
     if (WSX.last) for (const id of Object.keys(WSX.last)) if (!(id in cur)) WS.tomb[id] = now;
     WSX.last = cur;
   },
@@ -108,12 +121,12 @@ const WSX = {
       const order = [...a, ...b].map(x => x.id).filter((id, i, arr) => arr.indexOf(id) === i);
       return order.map(id => m.get(id)).filter(x => !(tomb[x.id] > (x.u || 0)));
     };
-    const before = JSON.stringify([WS.models, WS.watchlists, WS.holdingsTrack, WS.wlViews, WS.alerts]);
-    WS.models = pick(WS.models, remote.models); WS.watchlists = pick(WS.watchlists, remote.watchlists); WS.wlViews = pick(WS.wlViews || [], remote.wlViews || []); WS.alerts = pick(WS.alerts || [], remote.alerts || []);
+    const before = JSON.stringify([WS.models, WS.watchlists, WS.holdingsTrack, WS.wlViews, WS.alerts, WS.jeeves, WS.cmpSnaps, WS.assets, WS.distSplits]);
+    WS.models = pick(WS.models, remote.models); WS.watchlists = pick(WS.watchlists, remote.watchlists); WS.wlViews = pick(WS.wlViews || [], remote.wlViews || []); WS.alerts = pick(WS.alerts || [], remote.alerts || []); WS.jeeves = pick(WS.jeeves || [], remote.jeeves || []); WS.cmpSnaps = pick(WS.cmpSnaps || [], remote.cmpSnaps || []); WS.assets = pick(WS.assets || [], remote.assets || []); WS.distSplits = pick(WS.distSplits || [], remote.distSplits || []);
     WS.holdingsTrack = [...new Set([...(WS.holdingsTrack || []), ...(remote.holdingsTrack || [])])];
     const cut = Date.now() - 365 * 864e5; for (const k of Object.keys(tomb)) if (tomb[k] < cut) delete tomb[k];
     WS.tomb = tomb; syncComposites(); WSX.last = null; WSX.stamp();
-    return before !== JSON.stringify([WS.models, WS.watchlists, WS.holdingsTrack, WS.wlViews, WS.alerts]);
+    return before !== JSON.stringify([WS.models, WS.watchlists, WS.holdingsTrack, WS.wlViews, WS.alerts, WS.jeeves, WS.cmpSnaps, WS.assets, WS.distSplits]);
   },
   // rolling local history: last 40 versions, at most one every 5 minutes, plus one before any merge/restore
   snap(label, force) {
@@ -123,7 +136,7 @@ const WSX = {
     while (h.length > 40 || (h.length > 5 && !LS.set('dmwp:wshist', h))) h.shift();
     LS.set('dmwp:wshist', h);
   },
-  restore(data) { WSX.snap('Before restore', true); WS.models = data.models || WS.models; WS.watchlists = data.watchlists || WS.watchlists; WS.holdingsTrack = data.holdingsTrack || WS.holdingsTrack; if (data.wlViews) WS.wlViews = data.wlViews; if (data.alerts) WS.alerts = data.alerts; WSX.last = null; WSX.stamp(); for (const x of [...WS.models, ...WS.watchlists, ...(WS.wlViews || []), ...(WS.alerts || [])]) { x.u = Date.now(); delete WS.tomb[x.id]; } saveWS(); }
+  restore(data) { WSX.snap('Before restore', true); WS.models = data.models || WS.models; WS.watchlists = data.watchlists || WS.watchlists; WS.holdingsTrack = data.holdingsTrack || WS.holdingsTrack; if (data.wlViews) WS.wlViews = data.wlViews; if (data.alerts) WS.alerts = data.alerts; if (data.jeeves) WS.jeeves = data.jeeves; if (data.cmpSnaps) WS.cmpSnaps = data.cmpSnaps; if (data.assets) WS.assets = data.assets; if (data.distSplits) WS.distSplits = data.distSplits; WSX.last = null; WSX.stamp(); for (const x of [...WS.models, ...WS.watchlists, ...(WS.wlViews || []), ...(WS.alerts || []), ...(WS.jeeves || []), ...(WS.cmpSnaps || []), ...(WS.assets || []), ...(WS.distSplits || [])]) { x.u = Date.now(); delete WS.tomb[x.id]; } saveWS(); }
 };
 /* ---------- Composite models: e.g. 60/40 = 60% of the Equity model + 40% of the Fixed Income model, looked through to the funds.
    m.comp = [{ ref: <model id> | <ticker>, w: % }]; m.compBench !== false -> benchmark blended from the parts' benchmarks.
@@ -234,7 +247,7 @@ const GH = {
     const r = await fetch(`https://api.github.com/repos/${g.owner}/${g.repo}/contents/${path}?ref=${g.branch || 'main'}`, { cache: 'no-store', headers: { Authorization: `Bearer ${g.token}`, Accept: 'application/vnd.github.raw+json' } });
     if (r.status === 404) return null;
     if (!r.ok) throw new Error(r.status === 401 || r.status === 403 ? GH.why(r.status) : `GitHub ${r.status}`);
-    return r.json();
+    return VAULT.openJSON(await r.text());
   },
   /* plain-English reason for a GitHub error code */
   why(status) {
@@ -259,15 +272,22 @@ const GH = {
     const r = await fetch(`https://api.github.com/repos/${g.owner}/${g.repo}/dispatches`, { method: 'POST', headers: { Authorization: `Bearer ${g.token}`, Accept: 'application/vnd.github+json', 'Content-Type': 'application/json' }, body: JSON.stringify({ event_type: 'fetch', client_payload: { tickers: tickers.join(',') } }) });
     if (!r.ok) throw new Error(GH.why(r.status));
   },
-  payload() { return { v: 2, savedAt: new Date().toISOString(), models: WS.models, watchlists: WS.watchlists, holdingsTrack: WS.holdingsTrack, wlViews: WS.wlViews || [], alerts: WS.alerts || [], tomb: WS.tomb }; },
-  decode(f) { return JSON.parse(decodeURIComponent(escape(atob(f.content.replace(/\n/g, ''))))); },
+  /* ask the robot to run a workflow now (repository_dispatch; needs the same Contents: write the app already uses) */
+  async event(type, payload = {}) {
+    const g = WS.settings.gh;
+    const r = await fetch(`https://api.github.com/repos/${g.owner}/${g.repo}/dispatches`, { method: 'POST', headers: { Authorization: `Bearer ${g.token}`, Accept: 'application/vnd.github+json', 'Content-Type': 'application/json' }, body: JSON.stringify({ event_type: type, client_payload: payload }) });
+    if (!r.ok) throw new Error(GH.why(r.status));
+  },
+  payload() { return { v: 2, savedAt: new Date().toISOString(), models: WS.models, watchlists: WS.watchlists, holdingsTrack: WS.holdingsTrack, wlViews: WS.wlViews || [], alerts: WS.alerts || [], jeeves: WS.jeeves || [], cmpSnaps: WS.cmpSnaps || [], assets: WS.assets || [], distSplits: WS.distSplits || [], tomb: WS.tomb }; },
+  decode(f) { return VAULT.openJSON(decodeURIComponent(escape(atob(f.content.replace(/\n/g, ''))))); },   // async: the file may be sealed
+  async encode(obj) { return btoa(unescape(encodeURIComponent(await VAULT.seal(JSON.stringify(obj, null, 1))))); },
   // pull = MERGE (never overwrite): items edited on this device and not yet uploaded are kept
   async pull(silent) {
     if (!GH.ok()) return false;
     try {
       const f = await GH.req('config/workspace.json');
       if (!f) { if (!silent) toast('No workspace on GitHub yet — push first'); return false; }
-      const js = GH.decode(f); GH.sha = f.sha;
+      const js = await GH.decode(f); GH.sha = f.sha;
       WSX.snap('Before sync from GitHub', true);
       const changed = WSX.merge(js);
       LS.set('dmwp:ws', WS);
@@ -285,8 +305,8 @@ const GH = {
     for (let attempt = 0; attempt < 5; attempt++) {
       try {
         const cur = await GH.req('config/workspace.json');
-        if (cur && cur.sha !== GH.sha) { WSX.merge(GH.decode(cur)); LS.set('dmwp:ws', WS); }
-        const body = { message: 'workspace: update from app', branch: WS.settings.gh.branch || 'main', content: btoa(unescape(encodeURIComponent(JSON.stringify(GH.payload(), null, 1)))) };
+        if (cur && cur.sha !== GH.sha) { WSX.merge(await GH.decode(cur)); LS.set('dmwp:ws', WS); }
+        const body = { message: 'workspace: update from app', branch: WS.settings.gh.branch || 'main', content: await GH.encode(GH.payload()) };
         if (cur) body.sha = cur.sha;
         const r = await GH.req('config/workspace.json', { method: 'PUT', body: JSON.stringify(body) });
         GH.sha = r && r.content && r.content.sha; WS.dirty = 0; WS.settings.gh.lastSync = Date.now(); LS.set('dmwp:ws', WS); GH.lastErr = null; syncDot();
@@ -303,7 +323,7 @@ const GH = {
   },
 };
 // little status dot on the gear: green = backed up, amber = waiting to upload, red = last upload failed
-function syncDot() { const g = document.getElementById('gearDot'); if (!g) return; g.className = 'syncdot ' + (!GH.ok() ? 'off' : GH.lastErr ? 'bad' : WS.dirty ? 'wait' : 'ok'); g.title = !GH.ok() ? 'Not connected to GitHub — data lives only on this device' : GH.lastErr ? 'Last GitHub save failed: ' + GH.lastErr : WS.dirty ? 'Changes waiting to upload' : 'Backed up to GitHub'; }
+function syncDot() { ['gearDot', 'gearDot2'].forEach(id => { const g = document.getElementById(id); if (!g) return; g.className = 'syncdot ' + (!GH.ok() ? 'off' : GH.lastErr ? 'bad' : WS.dirty ? 'wait' : 'ok'); g.title = !GH.ok() ? 'Not connected to GitHub — data lives only on this device' : GH.lastErr ? 'Last GitHub save failed: ' + GH.lastErr : WS.dirty ? 'Changes waiting to upload' : 'Backed up to GitHub';}); }
 if (typeof window !== 'undefined') window.addEventListener('online', () => { if (WS.dirty) GH.autoPush(); });
 GH.autoPush = debounce(() => { syncDot(); if (GH.ok() && WS.settings.gh.auto) GH.push(true); }, 4000);
 
@@ -311,14 +331,50 @@ GH.autoPush = debounce(() => { syncDot(); if (GH.ok() && WS.settings.gh.auto) GH
 const D = { mode: null, meta: {}, universe: new Set(), cache: {}, intra: {}, quotes: {}, qboard: null, hold: {}, chg: {}, feed: null, status: {}, yields: null, hindex: {} };
 /* Free edition: each person's robot writes data into their OWN (private) GitHub repo with their own API keys, and the app
    reads it from there with their GitHub token. The shared app page carries no data at all. */
+/* ---------- Sealed data files (scripts/vault.py): licensed data and the workspace are kept private in the public repo.
+   {"sealed":"dmwp1","n":nonce,"c":AES-256-GCM(zlib(bytes), aad "dmwp1")}; the key lives only on the user's devices
+   (Settings > Data protection) and in the robot's DATA_KEY secret — never in the synced workspace. ---------- */
+const VAULT = {
+  LKEY: 'dmwp:datakey',
+  key() { try { return localStorage.getItem(LSK(VAULT.LKEY)) || ''; } catch (e) { return ''; } },
+  setKey(k) { try { if (k) localStorage.setItem(LSK(VAULT.LKEY), k); else localStorage.removeItem(LSK(VAULT.LKEY)); } catch (e) { } VAULT._ck = null; },
+  isSealed: t => typeof t === 'string' && t.startsWith('{"sealed":"dmwp1"'),
+  b64: { enc: u8 => { let s = ''; for (let i = 0; i < u8.length; i += 32768) s += String.fromCharCode.apply(null, u8.subarray(i, i + 32768)); return btoa(s); }, dec: b => Uint8Array.from(atob(b), c => c.charCodeAt(0)) },
+  async _keys() {
+    const k = VAULT.key(); if (!k) return null;
+    if (VAULT._ck && VAULT._ck.k === k) return VAULT._ck;
+    const raw = VAULT.b64.dec(k); if (raw.length !== 32) throw new Error('The data key should be 44 characters (32 bytes, base64)');
+    VAULT._ck = { k, aes: await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']), mac: await crypto.subtle.importKey('raw', raw, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']) };
+    return VAULT._ck;
+  },
+  async _pipe(u8, stream) { return new Uint8Array(await new Response(new Blob([u8]).stream().pipeThrough(stream)).arrayBuffer()); },
+  async open(text) {
+    if (!VAULT.isSealed(text)) return text;
+    const K = await VAULT._keys(); if (!K) { const e = new Error('This data is sealed — add your data key in Settings › Data protection'); e.sealed = true; throw e; }
+    const env = JSON.parse(text);
+    let p; try { p = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: VAULT.b64.dec(env.n), additionalData: new TextEncoder().encode('dmwp1') }, K.aes, VAULT.b64.dec(env.c))); }
+    catch (e) { const x = new Error('The data key on this device does not open this data — check Settings › Data protection'); x.sealed = true; throw x; }
+    return new TextDecoder().decode(await VAULT._pipe(p, new DecompressionStream('deflate')));
+  },
+  async openJSON(text) { return JSON.parse(await VAULT.open(text)); },
+  async seal(text) {
+    const K = await VAULT._keys(); if (!K) return text;
+    const plain = new TextEncoder().encode(text);
+    const n = new Uint8Array(await crypto.subtle.sign('HMAC', K.mac, new Uint8Array([...new TextEncoder().encode('nonce'), ...plain]))).slice(0, 12);
+    const z = await VAULT._pipe(plain, new CompressionStream('deflate'));
+    const c = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: n, additionalData: new TextEncoder().encode('dmwp1') }, K.aes, z));
+    return JSON.stringify({ sealed: 'dmwp1', n: VAULT.b64.enc(n), c: VAULT.b64.enc(c) });
+  },
+  newKey() { return VAULT.b64.enc(crypto.getRandomValues(new Uint8Array(32))); },
+};
 const dataRepo = () => { const g = (WS.settings || {}).gh || {}; return EDITION === 'free' && g.owner && g.repo && g.token ? g : null; };
 async function getJSON(url) {
   const g = dataRepo();
   if (g && /^data\//.test(url)) {
     const r = await fetch(`https://api.github.com/repos/${g.owner}/${g.repo}/contents/${url}?ref=${encodeURIComponent(g.branch || 'main')}`, { cache: 'no-cache', headers: { Authorization: `Bearer ${g.token}`, Accept: 'application/vnd.github.raw+json' } });
-    if (!r.ok) throw new Error(r.status + ' ' + url); return r.json();
+    if (!r.ok) throw new Error(r.status + ' ' + url); return VAULT.openJSON(await r.text());
   }
-  const r = await fetch(url, { cache: 'no-cache' }); if (!r.ok) throw new Error(r.status + ' ' + url); return r.json();
+  const r = await fetch(url, { cache: 'no-cache' }); if (!r.ok) throw new Error(r.status + ' ' + url); return VAULT.openJSON(await r.text());
 }
 
 async function initData() {
@@ -328,7 +384,10 @@ async function initData() {
     (u.tickers || []).forEach(t => D.universe.add(t));
     const [meta, status, hidx] = await Promise.all([getJSON('data/meta.json').catch(() => ({})), Promise.all(['prices', 'intraday', 'holdings', 'macro', 'health'].map(k => getJSON('data/status/' + k + '.json').then(v => [k, v]).catch(() => null))).then(async parts => { const st = await getJSON('data/status.json').catch(() => ({})); for (const p of parts) if (p) st[p[0]] = p[1]; return st; }), getJSON('data/holdings/index.json').catch(() => ({}))]);
     D.meta = meta; D.status = status; D.hindex = hidx;
+    getJSON('data/market/holidays.json').then(h => { D.hol = Object.fromEntries(((h && h.days) || []).map(r => [r.d, r])); }).catch(() => { });
   } catch (e) {
+    // sealed data with no key (or the wrong key) on this device: say so, never fall back to made-up demo numbers
+    if (e && e.sealed) { D.mode = 'locked'; D.lockMsg = e.message; return; }
     D.mode = 'demo';
     Demo.init();
   }
@@ -339,8 +398,12 @@ function prep(s) {
   // a daily bar for a session that hasn't closed (a robot run before/during market hours) is not a close: drop it so
   // live quotes fold in normally instead of freezing at the partial bar
   if (s.d && s.d.length > 1 && !/-USD$/.test(s.t || '')) {
-    const e = etParts(Date.now() / 1000), cut = /=F$/.test(s.t || '') ? 1050 : 990;
-    if (s.d[s.d.length - 1] >= e.date && e.min < cut) { const n = s.d.length; for (const k of Object.keys(s)) if (Array.isArray(s[k]) && s[k].length === n) s[k] = s[k].slice(0, -1); }
+    const e = etParts(Date.now() / 1000), cut = /=F$/.test(s.t || '') ? 1050 : 990, last = s.d[s.d.length - 1];
+    // today's bar counts as the close only once the session is over AND the robot saved the file after that (s.at).
+    // A bar saved mid-session is still a snapshot after 4:30 pm, until the evening run replaces it; without this the
+    // app showed a 10 am price as "At close" between the bell and the evening robot commit.
+    const savedAfter = !!s.at && Date.parse(s.at) >= etInstant(cut, last);
+    if (last >= e.date && (e.min < cut || !savedAfter)) { const n = s.d.length; for (const k of Object.keys(s)) if (Array.isArray(s[k]) && s[k].length === n) s[k] = s[k].slice(0, -1); }
   }
   return s;
 }
@@ -348,6 +411,7 @@ async function prices(t) {
   t = t.toUpperCase();
   if (t === 'CASH') return null;
   if (t.startsWith('@')) return modelSeries(t);
+  if (t.startsWith('#')) return customSeries(t);
   if (t in D.cache) return D.cache[t];
   let s = null;
   if (D.mode === 'demo') s = Demo.prices(t);
@@ -402,8 +466,8 @@ function byName(a, b) {
   return String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: 'base' });
 }
 const modelsSorted = () => [...(WS.models || [])].sort((a, b) => byName(a.name, b.name));
-function nameOf(t) { if (t && t.startsWith('@')) { const m = modelByRef(t); return m ? 'Model: ' + m.name : 'Unknown model'; } const m = metaOf(t); return m.name || m.short || (t === 'CASH' ? 'Cash' : ''); }
-function typeOf(t) { if (t.startsWith('@')) return 'MODEL'; const m = metaOf(t); if (t.startsWith('^')) return 'INDEX'; return m.type || (/^[A-Z]{4}X$/.test(t) ? 'MUTUALFUND' : 'ETF'); }
+function nameOf(t) { if (t && t.startsWith('#')) { const a = assetByRef(t); return a ? a.name : 'Unknown custom asset'; } if (t && t.startsWith('@')) { const m = modelByRef(t); return m ? 'Model: ' + m.name : 'Unknown model'; } const m = metaOf(t); return m.name || m.short || (t === 'CASH' ? 'Cash' : ''); }
+function typeOf(t) { if (t.startsWith('@')) return 'MODEL'; if (t.startsWith('#')) return 'CUSTOM'; const m = metaOf(t); if (t.startsWith('^')) return 'INDEX'; return m.type || (/^[A-Z]{4}X$/.test(t) ? 'MUTUALFUND' : 'ETF'); }
 /* fill in name/type for tickers the robot's meta file doesn't cover yet (loaded on demand earlier, or brand new):
    1) the robot's on-demand file, 2) the screener snapshot (≈13k U.S. stocks, ETFs, funds), 3) a live profile lookup. Returns how many were filled. */
 const META_TRIED = new Set();
@@ -425,13 +489,54 @@ async function metaFill(list) {
 }
 
 /* Quotes: Finnhub (real-time, free key) -> delayed board from intraday job -> last close */
+/* Extended hours. Pre-market 4:00–9:30 am ET on weekdays; "post" runs from the 4 pm close until 4 am the next
+   weekday, so the last after-hours trade stays on screen overnight and over the weekend; "night" is the 23/5
+   overnight session (9 pm – 4 am). Any trade after the latest close counts; its label comes from its own time. */
+/* 23/5 overnight session (Nasdaq / NYSE Arca, from Sun Dec 6, 2026): 9:00 pm – 4:00 am ET, Sunday night through
+   Friday 4 am, on nights that lead into a trading day. 8–9 pm is the daily pause. */
+const tradingDay = ymd => { const wd = new Date(ymd + 'T12:00:00Z').getUTCDay(); return wd >= 1 && wd <= 5 && !isHoliday(ymd); };
+const isNightAt = (date, m) => (m >= 1260 && tradingDay(addDays(date, 1))) || (m < 240 && tradingDay(date));
+/* which session a trade happened in, from its own timestamp */
+function extKindAt(ts) {
+  if (!ts) return null; const e = etParts(ts), m = e.min;
+  if (isNightAt(e.date, m)) return 'night';
+  if (m >= 240 && m < 570) return 'pre';
+  if (m >= 960 || m < 240) return 'post';
+  return null;
+}
+const extLabel = (k, short) => k === 'night' ? 'Overnight' : k === 'pre' ? (short ? 'Pre' : 'Pre-market') : k === 'post' ? (short ? 'After' : 'After hours') : 'Ext';
+function extKind() {
+  const e = etParts(Date.now() / 1000), d = new Date(e.date + 'T12:00:00Z').getUTCDay(), m = e.min, wk = d >= 1 && d <= 5 && !isHoliday(e.date);
+  if (isNightAt(e.date, m)) return 'night';
+  if (d >= 1 && d <= 5 && !wk) return 'post';   // market holiday: the last after-hours trade stays up
+  if (wk && m >= 240 && m < 570) return 'pre';
+  if ((wk && m >= 960) || (wk && d !== 1 && m < 240) || d === 6 || d === 0 || (d === 1 && m < 240)) return 'post';
+  return null;
+}
+const extClosed = () => { if (extKind() === 'night') return false; const m = etParts(Date.now() / 1000).min; return m >= 1200 || m < 240; };   // no extended session trading right now (8–9 pm pause, weekends, holidays)
+/* a pre/post trade only counts if it happened in the current window: pre-market today, or after the latest close */
+function extFresh(e) {
+  if (!e || !isNum(e.p) || !e.ts) return false;
+  const k = extKind(); if (!k) return false;
+  const now = Date.now() / 1000, today = etParts(now).date;
+  if (k === 'pre') return e.ts * 1000 >= etInstant(240, today);
+  // latest weekday close at or before now
+  let day = today; for (let i = 0; i < 6; i++) { const ms = etInstant(earlyCloseMin(day) || 960, day), wd = new Date(day + 'T12:00:00Z').getUTCDay(); if (wd >= 1 && wd <= 5 && !isHoliday(day) && ms <= now * 1000) return e.ts * 1000 >= ms - 60e3; day = addDays(day, -1); }
+  return false;
+}
 const Q = {
   queue: [], busy: false, last: {},
   async board() {
     if (D.mode === 'demo') return null;
     if (D.qboard && Date.now() - D.qboard._at < 60000) return D.qboard;
-    try { D.qboard = await getJSON('data/quotes.json'); D.qboard._at = Date.now(); } catch (e) { D.qboard = { q: {}, _at: Date.now() }; }
-    return D.qboard;
+    if (this._bl) return this._bl;   // one load shared by every quote that asks at the same time
+    this._bl = (async () => {
+      let b; try { b = await getJSON('data/quotes.json'); } catch (e) { b = { q: {} }; }
+      // a flat weekend futures quote gets the prior settle the robot rebuilt from bars, as the live-FMP path does (audit Dec 20, 2026)
+      try { if (typeof FMPX !== 'undefined') { await FMPX.loadFut(); Object.keys(b.q || {}).forEach(t => { b.q[t] = FMPX._fixFlat(t, b.q[t]); }); } } catch (e) { }
+      b._at = Date.now(); D.qboard = b; this._bl = null; return b;
+    })();
+    return this._bl;
   },
   async get(t) {
     t = t.toUpperCase();
@@ -452,7 +557,7 @@ const Q = {
         const b = await this.board(); const bq = b && b.q && b.q[t];
         if (bq) {
           // A board quote from an earlier session is still the latest price; compare to its own prior close
-          q = { p: bq.p, pc: bq.pc, src: '15-min delayed', ts: bq.ts };
+          q = { p: bq.p, pc: bq.pc, src: feed('15-min delayed', 'hourly robot quote'), ts: bq.ts };
         }
       }
       if (!q && s) q = { p: lastC, pc: prevC, src: tp === 'MUTUALFUND' ? 'NAV (end of day)' : 'last close', ts: Date.parse(s.d[s.d.length - 1]) / 1000 };
@@ -467,7 +572,7 @@ const Q = {
       let e = null;
       if (FMPX.on() && ['EQUITY', 'ETF'].includes(typeOf(t))) e = await FMPX.ext(t);
       if (!e) { const b = await this.board(); e = b && b.q && b.q[t] && b.q[t].ext; }
-      if (e) q.ext = e;
+      if (e && extFresh(e)) q.ext = { ...e, kind: extKindAt(e.ts) || extKind() || e.kind };
     }
     if (q) { q._at = Date.now(); q.chg = q.p - q.pc; q.pct = q.pc ? q.p / q.pc - 1 : null; if (q.ext) { q.ext.chg = q.ext.p - q.p; q.ext.pct = q.ext.p / q.p - 1; } D.quotes[t] = q; }
     return q;
@@ -495,6 +600,7 @@ const Q = {
 
 async function holdingsOf(t) {
   t = t.toUpperCase();
+  if (t.startsWith('#') || t.startsWith('@')) return null;
   if (t in D.hold) return D.hold[t];
   let h = null;
   if (D.mode === 'demo') h = Demo.holdings(t);
@@ -598,7 +704,7 @@ function trackedFunds() {
    3) The app polls the job's status file through the GitHub API and redraws when ready. */
 const OD = {
   known: {}, jobs: {}, listeners: new Set(),
-  have(t) { return t === 'CASH' || t.startsWith('@') || D.mode !== 'live' || D.universe.has(t) || this.known[t]; },
+  have(t) { return t === 'CASH' || t.startsWith('@') || t.startsWith('#') || D.mode !== 'live' || D.universe.has(t) || this.known[t]; },
   async profile(t) {
     if (D.meta[t] && D.meta[t].name) return;
     if (FMPX.on()) { const p = await FMPX.profile(t); if (p) { D.meta[t] = Object.assign(p, D.meta[t] || {}); return; } }
@@ -625,6 +731,7 @@ const OD = {
     if (!list.length) return Promise.resolve({ ok: true });
     const key = list.join(',');
     if (this.jobs[key]) return this.jobs[key];
+    // the finally below frees the slot however the job ends, so a failed lookup can be retried in the same session
     return (this.jobs[key] = (async () => {
       // loaded earlier and already on the website? (daily list not refreshed yet)
       for (const t of list) { try { const st = await getJSON(`data/ondemand/${safeT(t)}.json`); if (st && st.ok) this.adopt(t, st); } catch (e) { } }
@@ -652,7 +759,7 @@ const OD = {
       delete this.jobs[key];
       if (left.size) return { ok: false, msg: `Still waiting on ${[...left].join(', ')} — check the repo's Actions tab.` };
       return bad.length ? { ok: false, msg: bad.join(' ') } : { ok: true };
-    })());
+    })().finally(() => { delete this.jobs[key]; }));
   }
 };
 
@@ -863,19 +970,23 @@ async function tickerStats(t) {
   const n = s.c.length, y = new Date().getFullYear();
   const s50 = Ind.sma(s.c, 50), s200 = Ind.sma(s.c, 200), rsi = Ind.rsi(s.c, 14);
   const last = s.c[n - 1];
-  const yr = s.c.slice(Math.min(n - 1, periodStart(s.d, 'y1') + 1));   // 52 weeks = the calendar year back
+  // 52 weeks = the sessions after the close on/before the same date last year. Range = intraday highs/lows (what
+  // FactSet and brokerages show); the closing-price range is kept alongside (hi52c/lo52c).
+  const y0 = Math.min(n - 1, periodStart(s.d, 'y1') + 1), yr = s.c.slice(y0);
+  const hh = (s.h || s.c).slice(y0).map((v, i) => isNum(v) ? v : s.c[y0 + i]), ll = (s.l || s.c).slice(y0).map((v, i) => isNum(v) ? v : s.c[y0 + i]);
   return (STATS[t] = {
     last, prev: s.c[n - 2], d1: s.ac[n - 1] / s.ac[n - 2] - 1, w1: retFrom(s, 5), m1: retP(s, 'm1'), m3: retP(s, 'm3'), m6: retP(s, 'm6'),
     ytd: retSince(s, `${y - 1}-12-31`), y1: retP(s, 'y1'), y3: annRet(s, 3), y5: annRet(s, 5), y10: annRet(s, 10),
-    sma50: s50[n - 1], sma200: s200[n - 1], rsi: rsi[n - 1], hi52: Math.max(...yr), lo52: Math.min(...yr),
+    sma50: s50[n - 1], sma200: s200[n - 1], rsi: rsi[n - 1], hi52: Math.max(...hh), lo52: Math.min(...ll), hi52c: Math.max(...yr), lo52c: Math.min(...yr),
     avgVol: s.v.slice(-63).reduce((a, b) => a + b, 0) / Math.min(63, n), first: s.d[0], lastDate: s.d[n - 1], spark: s.c.slice(periodStart(s.d, 'm3'))
   });
 }
-function sparkSVG(a, w = 90, h = 26) {
+/* dir (optional): color by this move (e.g. today's % change) instead of the line's own first-to-last direction */
+function sparkSVG(a, w = 90, h = 26, dir) {
   if (!a || a.length < 2) return '';
   const mn = Math.min(...a), mx = Math.max(...a), rg = mx - mn || 1;
   const pts = a.map((v, i) => `${(i / (a.length - 1) * w).toFixed(1)},${(h - 2 - (v - mn) / rg * (h - 4)).toFixed(1)}`).join(' ');
-  const col = a[a.length - 1] >= a[0] ? 'var(--up)' : 'var(--down)';
+  const col = (isNum(dir) ? dir >= 0 : a[a.length - 1] >= a[0]) ? 'var(--up)' : 'var(--down)';
   return `<svg class="spark" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><polyline fill="none" stroke="${col}" stroke-width="1.4" points="${pts}"/></svg>`;
 }
 
@@ -889,6 +1000,7 @@ const _onOrBefore = (d, ds) => { let lo = 0, hi = d.length - 1, r = -1; while (l
    'c:YYYY-MM-DD' = custom start. */
 function periodStart(dates, p, end) {
   const n = dates.length, e = end ?? n - 1, last = dates[e]; if (p === 'max') return 0;
+  if (typeof p === 'string' && p.startsWith('from:')) { const k = _onOrBefore(dates, p.slice(5)); return Math.max(0, Math.min(e, k < 0 ? 0 : k)); }   // custom start: anchor on the close on/before the date
   if (typeof p === 'number') return Math.max(0, e - p);
   const before = ds => Math.max(0, _onOrBefore(dates, ds) === -1 ? 0 : (dates[_onOrBefore(dates, ds)] === ds ? _onOrBefore(dates, ds) - 1 : _onOrBefore(dates, ds)));
   if (p === 'ytd') return Math.max(0, _onOrBefore(dates, (+last.slice(0, 4) - 1) + '-12-31'));
@@ -903,12 +1015,15 @@ function periodStart(dates, p, end) {
 function periodFull(dates, p, end) { const e = end ?? dates.length - 1; if (p === 'max') return true; if (typeof p === 'number') return e - p >= 0; const k = /^([my])(\d+)$/.exec(p || ''); if (k) return dates[0] <= _shiftD(dates[e], k[1] === 'm' ? +k[2] : +k[2] * 12); if (p === 'ytd') return dates[0] <= (+dates[e].slice(0, 4) - 1) + '-12-31'; return true; }
 /* Aligns adjusted-close series on a common calendar, starting where every holding has a price.
    proxies: {TICKER: PROXY} — before a holding's first trading day its returns come from the proxy
-   (the proxy's price path is rescaled so the two series join on the holding's first day). */
-async function alignSeries(tickers, proxies = {}) {
-  const ser = {}; const missing = []; const spliced = [];
+   (the proxy's price path is rescaled so the two series join on the holding's first day).
+   opts.gross: Set of "@Model" tickers to load WITHOUT that model's advisory fee (benchmarks, see benchGross);
+   opts.grossAll: every "@Model" ticker without its fee (used inside a benchmark model, so its sleeves are gross too). */
+async function alignSeries(tickers, proxies = {}, opts = {}) {
+  const ser = {}; const missing = []; const spliced = [], lowFreq = []; let lowDays = 0;
+  const isGross = t => String(t).startsWith('@') && (opts.grossAll || (opts.gross && opts.gross.has(String(t).toUpperCase())));
   for (const t of tickers) {
     if (t === 'CASH') continue;
-    const s = await prices(t);
+    const s = isGross(t) ? await modelSeries(t, true) : await prices(t);
     if (!s || !s.ac.length) { missing.push(t); continue; }
     const p = proxies[t] && proxies[t] !== t ? await prices(proxies[t]) : null;
     if (p && p.d[0] < s.d[0]) {
@@ -924,13 +1039,35 @@ async function alignSeries(tickers, proxies = {}) {
       }
     }
     ser[t] = s;
+    if (s.src === 'custom' || s.lowFreq) { lowFreq.push(t); lowDays = Math.max(lowDays, s.obsDays || 31); }
+  }
+  // Dec 2026 audit H8: a file that stopped updating (a renamed or closed fund: SPLG became SPYM) used to be carried flat,
+  // so the holding silently earned 0% from then on. A holding whose prices end more than 7 calendar days before the
+  // newest holding's is treated like one with no data: left out, with a notice naming its last date. Only tickers in
+  // opts.live (current holdings and benchmark) are checked: a fund held in an older version and since closed keeps its
+  // real history for the time it was held.
+  const stale = [];
+  const ends = Object.keys(ser).map(t => ser[t].d[ser[t].d.length - 1]).sort();
+  if (opts.live && ends.length > 1) {
+    const newest = Date.parse(ends[ends.length - 1]);
+    for (const t of Object.keys(ser).filter(t => opts.live.has(String(t).toUpperCase()))) {
+      const last = ser[t].d[ser[t].d.length - 1];
+      if ((newest - Date.parse(last)) / 864e5 > 7) { stale.push({ t, last }); missing.push(t); delete ser[t]; }
+    }
   }
   const ts = Object.keys(ser);
-  if (!ts.length) return { dates: [], px: {}, missing, limiter: null, spliced };
+  if (!ts.length) return { dates: [], px: {}, missing, stale, limiter: null, spliced };
   let start = '0000', limiter = null;
   ts.forEach(t => { if (ser[t].d[0] > start) { start = ser[t].d[0]; limiter = t; } });
   const set = new Set(); ts.forEach(t => ser[t].d.forEach(d => { if (d >= start) set.add(d); }));
-  const dates = [...set].sort();
+  let dates = [...set].sort();
+  // M1 (audit Dec 18): mutual funds publish a day after ETFs; rather than carry them flat on the newest day, a live run
+  // ends on the last date every holding has, and says which holdings set it
+  let lag = [];
+  if (opts.live && ts.length > 1) {
+    const ends2 = ts.map(t => [t, ser[t].d[ser[t].d.length - 1]]), common = ends2.reduce((a, [, d]) => d < a ? d : a, '9999');
+    if (common < dates[dates.length - 1]) { lag = ends2.filter(([, d]) => d === common).map(([t]) => t); dates = dates.filter(d => d <= common); }
+  }
   const px = {};
   ts.forEach(t => {
     const s = ser[t], out = new Array(dates.length); let j = 0, last = null;
@@ -938,7 +1075,7 @@ async function alignSeries(tickers, proxies = {}) {
     px[t] = out;
   });
   if (tickers.includes('CASH')) px.CASH = new Array(dates.length).fill(1);
-  return { dates, px, missing, limiter: ts.length > 1 ? limiter : null, start, spliced, firsts: Object.fromEntries(ts.map(t => [t, ser[t].d[0]])) };
+  return { dates, px, missing, stale, lag, limiter: ts.length > 1 ? limiter : null, start, spliced, lowFreq, lowDays, firsts: Object.fromEntries(ts.map(t => [t, ser[t].d[0]])) };
 }
 const proxiesOf = models => { const p = {}; models.forEach(m => (m.holdings || []).forEach(h => { if (h.proxy) p[h.t] = h.proxy.toUpperCase(); })); return p; };
 const periodKey = (d, f) => f === 'M' ? d.slice(0, 7) : f === 'Q' ? d.slice(0, 4) + 'Q' + Math.ceil(+d.slice(5, 7) / 3) : f === 'A' ? d.slice(0, 4) : null;
@@ -966,7 +1103,7 @@ function backtest(targets, al, i0, i1, reb) {
     else if (reb !== 'N' && i < i1 && periodKey(al.dates[i], reb) !== periodKey(al.dates[i + 1], reb)) w = { ...tw };
   }
   const n = r.length || 1;
-  return { r, c, val, dates, hr, wd, tw, ew: { ...w }, avgw: Object.fromEntries(T.map(t => [t, wsum[t] / n])), T, switches };
+  return { r, c, val, dates, hr, wd, tw, ew: { ...w }, avgw: Object.fromEntries(T.map(t => [t, wsum[t] / n])), T, switches, lowFreq: T.filter(t => (al.lowFreq || []).includes(t)), lowDays: al.lowDays || 0 };
 }
 /* Advisory fee: deducted daily ((1 − fee)^(1/252) per trading day) */
 /* Advisory fee, net of which the model is shown.
@@ -975,12 +1112,16 @@ function backtest(targets, al, i0, i1, reb) {
    (fee/4 of the value at the first close of each quarter). A period cut off by the start or end of the date range
    is charged pro rata by calendar days. In arrears, the current unfinished period is only charged when `accrue` is on
    (default off = fees taken on actual billing dates, like Koyfin and real account statements). */
+/* the practice bills quarterly in advance: the default for new models and any model without a setting (Dec 20, 2026);
+   every other method stays available in the model editor */
+const FEE_DEFAULT = 'QA';
 const FEE_METHODS = [['D', 'Daily accrual'], ['M', 'Monthly, in arrears'], ['Q', 'Quarterly, in arrears'], ['QA', 'Quarterly, in advance'], ['A', 'Annually, in arrears']];
-function applyFee(bt, feePct, method = 'D', accrue = false) {
+function applyFee(bt, feePct, method = FEE_DEFAULT, accrue = false) {
   if (!feePct) return bt;
   const f = feePct / 100, n = bt.r.length, D = bt.dates;   // D[i+1] = date of return r[i]
   const charge = new Array(n).fill(0);
-  if (method === 'D' || !method) charge.fill(f / 252);
+  if (!method) method = FEE_DEFAULT;   // blank setting = the practice's default (quarterly in advance), not daily
+  if (method === 'D') charge.fill(f / 252);
   else {
     const fr = method === 'QA' ? 'Q' : method, k = fr === 'M' ? 12 : fr === 'Q' ? 4 : 1;
     const key = d => periodKey(d, fr);
@@ -1022,16 +1163,30 @@ function scheduleOf(m) {
   return [{ from: '0000', tg: tgOf(m.holdings) }];
 }
 const tickersOf = m => [...new Set([...(m.holdings || []), ...((m.versions || []).flatMap(v => v.holdings))].map(h => h.t).filter(Boolean))];
-/* A saved model used as a holding or benchmark ("@Model name") becomes a synthetic price series */
+/* A saved model used as a holding or benchmark ("@Model name") becomes a synthetic price series.
+   As a holding (sleeve) it is net of its own advisory fee, as before. gross = true leaves the fee out: a model used
+   as a BENCHMARK is never charged an advisory fee (the reports say "no advisory fee"), whatever fee the model itself
+   carries. Dec 2026 audit: the Equity benchmark model's 1% fee was being taken off the benchmark's return. */
 const MODEL_STACK = new Set();
 function modelByRef(ref) { const n = String(ref).replace(/^@/, '').trim().toLowerCase(); return WS.models.find(m => m.name.toLowerCase() === n || m.id.toLowerCase() === n); }
-async function modelSeries(ref) {
+/* which benchmark tickers are models to run without a fee: every "@Model" in the benchmark, unless the same model is
+   also held as a sleeve by one of the models being measured (one price series can't be both; the sleeve wins) */
+function benchGross(bench, models) {
+  const held = new Set(models.flatMap(tickersOf).map(t => String(t).toUpperCase()));
+  return new Set(bench.map(b => String(b.t).toUpperCase()).filter(t => t.startsWith('@') && !held.has(t)));
+}
+/* tickers that matter today: every model's current holdings plus the benchmark */
+function liveTickers(models, bench) {
+  return new Set([...models.flatMap(m => (m.holdings || []).filter(h => h.t && +h.w > 0).map(h => h.t)), ...(bench || []).map(b => b.t)].map(t => String(t).toUpperCase()));
+}
+async function modelSeries(ref, gross = false) {
   const m = modelByRef(ref); if (!m || MODEL_STACK.has(m.id)) return null;
   MODEL_STACK.add(m.id);
   try {
-    const al = await alignSeries(tickersOf(m), proxiesOf([m]));
+    const al = await alignSeries(tickersOf(m), proxiesOf([m]), gross ? { grossAll: true } : {});
     if (al.dates.length < 2) return null;
-    const bt = applyFee(backtest(scheduleOf(m), al, 0, al.dates.length - 1, m.rebalance || 'Q'), m.fee, m.feeFreq, m.feeAccrue);
+    const raw = backtest(scheduleOf(m), al, 0, al.dates.length - 1, m.rebalance || 'Q');
+    const bt = gross ? raw : applyFee(raw, m.fee, m.feeFreq, m.feeAccrue);
     const ac = bt.val.map(v => v * 100);
     return { t: ref, d: bt.dates, o: ac, h: ac, l: ac, c: ac, ac, v: ac.map(() => 0), src: 'model', _prep: true };
   } finally { MODEL_STACK.delete(m.id); }
@@ -1050,24 +1205,83 @@ function carinoActive(dailyActive, Rp, Rb, rp, rb) {
 const mean = a => a.reduce((x, y) => x + y, 0) / (a.length || 1);
 const sd = a => { const m = mean(a); return Math.sqrt(a.reduce((x, y) => x + (y - m) ** 2, 0) / Math.max(1, a.length - 1)); };
 function cov(a, b) { const ma = mean(a), mb = mean(b); let s = 0; for (let i = 0; i < a.length; i++) s += (a[i] - ma) * (b[i] - mb); return s / Math.max(1, a.length - 1); }
+/* Monthly returns for complete calendar months only, keyed 'YYYY-MM' (dates[0] = the base close; r[i] lands on dates[i+1]).
+   The first month counts only when the window starts on a month-end close; the last only when no weekday is left in it. */
+function monthlyFull(r, dates) {
+  const out = {}; if (!r.length) return out;
+  const firstFull = dates[0].slice(0, 7) !== dates[1].slice(0, 7);
+  const last = dates[dates.length - 1], [Y, M, D] = last.split('-').map(Number), dim = new Date(Date.UTC(Y, M, 0)).getUTCDate();
+  let lastFull = true; for (let d = D + 1; d <= dim; d++) { const w = new Date(Date.UTC(Y, M - 1, d)).getUTCDay(); if (w > 0 && w < 6) { lastFull = false; break; } }
+  let k = null, acc = 1;
+  for (let i = 0; i < r.length; i++) { const m = dates[i + 1].slice(0, 7); if (k !== null && m !== k) { out[k] = acc - 1; acc = 1; } k = m; acc *= 1 + r[i]; }
+  out[k] = acc - 1;
+  const ks = Object.keys(out).sort();
+  if (!firstFull) delete out[ks[0]]; if (!lastFull && ks.length) delete out[ks[ks.length - 1]];
+  return out;
+}
+/* Up/down capture, Morningstar method: geometric average monthly return of the fund over the benchmark's up (or down)
+   months, divided by the benchmark's; complete months only, at least 3 months each side (audit Dec 20, 2026: model
+   pages used plain averages and fund pages paired a partial first month with a full one). */
+function captureGeo(mf, mb) {
+  const ks = Object.keys(mf).filter(k => isNum(mb[k])), up = ks.filter(k => mb[k] > 0), dn = ks.filter(k => mb[k] < 0);
+  const geo = (K, M) => Math.pow(K.reduce((a, k) => a * (1 + M[k]), 1), 1 / K.length) - 1;
+  return { upCap: up.length >= 3 ? geo(up, mf) / geo(up, mb) : null, dnCap: dn.length >= 3 ? geo(dn, mf) / geo(dn, mb) : null };
+}
 function monthly(r, dates) { const out = []; let k = null, acc = 1; for (let i = 0; i < r.length; i++) { const m = dates[i + 1].slice(0, 7); if (k !== null && m !== k) { out.push(acc - 1); acc = 1; } k = m; acc *= 1 + r[i]; } out.push(acc - 1); return out; }
+/* Fee actually taken in a window vs the pro-rata share of the yearly fee (Dec 2026 audit H12): with billing-date fees a
+   short or partial window can carry no fee at all (billed annually, or quarterly in advance with the bill just before the
+   window starts), so net equals gross. Reports print both numbers. */
+function feeWindow(bt, feePct) {
+  if (!+feePct || !bt.gross || bt.val.length < 2) return null;
+  const g = bt.gross.reduce((v, x) => v * (1 + x), 1), n = bt.val[bt.val.length - 1] / bt.val[0];
+  const days = (Date.parse(bt.dates[bt.dates.length - 1]) - Date.parse(bt.dates[0])) / 864e5;
+  return { charged: 1 - n / g, prorata: feePct / 100 * days / 365.25, days, before: g - 1, after: n - 1 };
+}
+/* charged is a share of the portfolio's value, not points of return: over 5 years 4.88% of value took the return from
+   +75.53% to +66.96% (8.6 points). Both are printed (audit Dec 20, 2026: "took 4.88% off the return" read as points). */
+function feeWindowNote(bt, feePct, short) {
+  const w = feeWindow(bt, feePct); if (!w) return '';
+  const pc = x => (x * 100).toFixed(2) + '%', sg = x => (x >= 0 ? '+' : '−') + Math.abs(x * 100).toFixed(2) + '%';
+  const off = Math.abs(w.charged - w.prorata) > Math.max(0.0005, 0.25 * w.prorata);
+  return short ? ` (fees took ${pc(w.charged)} of the value in this period: ${sg(w.before)} before fees, ${sg(w.after)} after${off ? `; pro rata would be ${pc(w.prorata)}` : ''})`
+    : ` In this period the fee took ${pc(w.charged)} of the portfolio's value: the return was ${sg(w.before)} before the fee and ${sg(w.after)} after it${off ? `; a pro-rata share of the yearly fee would be ${pc(w.prorata)}, because fees come out on billing dates` : ''}.`;
+}
+/* returns per calendar period: P = 12 (months), 4 (quarters) or 1 (years). A custom asset valued quarterly is measured
+   on quarterly returns: monthly returns of a quarterly series filled in between valuations still hide two-thirds of its swings. */
+const PER_NAME = { 12: 'monthly', 4: 'quarterly', 1: 'annual' };
+const lowPer = days => days > 200 ? 1 : days > 45 ? 4 : 12;
+function periodRets(r, dates, P) {
+  if (P === 12) return monthly(r, dates);
+  const key = d => P === 4 ? d.slice(0, 4) + 'Q' + Math.floor((+d.slice(5, 7) - 1) / 3) : d.slice(0, 4);
+  const out = []; let k = null, acc = 1;
+  for (let i = 0; i < r.length; i++) { const kk = key(dates[i + 1]); if (k !== null && kk !== k) { out.push(acc - 1); acc = 1; } k = kk; acc *= 1 + r[i]; }
+  if (k !== null) out.push(acc - 1); return out;
+}
 function perfStats(bt, bb, rfAnn) {
   const R = bt.val[bt.val.length - 1] - 1;
-  const days = (Date.parse(bt.dates[bt.dates.length - 1]) - Date.parse(bt.dates[0])) / 864e5, yrs = days / 365.25;
-  const ann = yrs >= 1 ? Math.pow(1 + R, 1 / yrs) - 1 : null;
-  const vol = sd(bt.r) * Math.sqrt(252);
-  const rfD = Math.pow(1 + (rfAnn || 0), 1 / 252) - 1;
-  const sharpe = vol ? mean(bt.r.map(x => x - rfD)) * 252 / vol : null;
+  // a window of 365+ calendar days is at least one year (Dec 2026 audit H9: an exact 1Y window is 365 days = 0.9993 of
+  // 365.25, and used to print "n/a (under 1 yr)")
+  const days = (Date.parse(bt.dates[bt.dates.length - 1]) - Date.parse(bt.dates[0])) / 864e5, yrs = days >= 365 ? Math.max(1, days / 365.25) : days / 365.25;
+  // a standard window (3Y, 5Y...) spans a few days more or less than whole years; annualize it over the whole number,
+  // exactly as the trailing-return tables do, so the same period reads the same on every tab
+  const yN = Math.abs(yrs - Math.round(yrs)) * 365.25 <= 4 && Math.round(yrs) >= 1 ? Math.round(yrs) : yrs;
+  const ann = yrs >= 1 ? Math.pow(1 + R, 1 / yN) - 1 : null;
+  // Dec 2026 audit H7: a custom asset valued monthly or quarterly is filled in day by day along a smooth curve, so its
+  // daily returns hide nearly all of its swings (13.4% a year became 1.97%). When a run holds one, risk figures come from
+  // monthly returns instead of daily ones; s.freq says which.
+  const low = !!((bt.lowFreq && bt.lowFreq.length) || (bb && bb.lowFreq && bb.lowFreq.length));
+  const P = low ? lowPer(Math.max(bt.lowDays || 0, (bb && bb.lowDays) || 0)) : 252, rp = low ? periodRets(bt.r, bt.dates, P) : bt.r;
+  const vol = sd(rp) * Math.sqrt(P);
+  const rfD = Math.pow(1 + (rfAnn || 0), 1 / P) - 1;
+  const sharpe = vol ? mean(rp.map(x => x - rfD)) * P / vol : null;
   let pk = 1, mdd = 0, ddArr = [];
   bt.val.forEach(v => { pk = Math.max(pk, v); const dd = v / pk - 1; ddArr.push(dd); mdd = Math.min(mdd, dd); });
-  const s = { R, ann, vol, sharpe, mdd, dd: ddArr, yrs };
+  const s = { R, ann, vol, sharpe, mdd, dd: ddArr, yrs, freq: low ? PER_NAME[P] : 'daily' };
   if (bb) {
-    s.beta = cov(bt.r, bb.r) / (sd(bb.r) ** 2 || 1); s.corr = cov(bt.r, bb.r) / (sd(bt.r) * sd(bb.r) || 1);
-    const act = bt.r.map((x, i) => x - bb.r[i]); s.te = sd(act) * Math.sqrt(252); s.ir = s.te ? mean(act) * 252 / s.te : null;
-    const mp = monthly(bt.r, bt.dates), mb = monthly(bb.r, bb.dates);
-    const up = mb.map((x, i) => [mp[i], x]).filter(([, x]) => x > 0), dn = mb.map((x, i) => [mp[i], x]).filter(([, x]) => x < 0);
-    s.upCap = up.length ? mean(up.map(a => a[0])) / mean(up.map(a => a[1])) : null;
-    s.dnCap = dn.length ? mean(dn.map(a => a[0])) / mean(dn.map(a => a[1])) : null;
+    const rb = low ? periodRets(bb.r, bb.dates, P) : bb.r;
+    s.beta = cov(rp, rb) / (sd(rb) ** 2 || 1); s.corr = cov(rp, rb) / (sd(rp) * sd(rb) || 1);
+    const act = rp.map((x, i) => x - rb[i]); s.te = sd(act) * Math.sqrt(P); s.ir = s.te ? mean(act) * P / s.te : null;
+    Object.assign(s, captureGeo(monthlyFull(bt.r, bt.dates), monthlyFull(bb.r, bb.dates)));
   }
   return s;
 }
@@ -1079,13 +1293,14 @@ function calendarYears(bt) {
 async function riskFree(al, i0, i1) {
   const s = await prices('^IRX'); if (!s) return { rf: 0, src: 'none (0%)' };
   const from = al.dates[i0], to = al.dates[i1]; const v = s.c.filter((_, i) => s.d[i] >= from && s.d[i] <= to);
-  return v.length ? { rf: mean(v) / 100, src: '13-wk T-bill avg' } : { rf: 0, src: 'none (0%)' };
+  return v.length ? { rf: irxYield(mean(v)), src: '13-wk T-bill avg (bond-equivalent yield)' } : { rf: 0, src: 'none (0%)' };
 }
-async function runModel(model, period, toDate) {
+async function runModel(model, period, toDate, opts = {}) {
   const hold = model.holdings.filter(h => h.t && h.w > 0);
   const bench = parseBlend(model.benchmark || 'SPY');
   const all = [...new Set([...tickersOf(model), ...bench.map(b => b.t)])];
-  const al = await alignSeries(all, proxiesOf([model]));
+  // opts.asBenchmark: this run IS a benchmark (a model used as one is shown without its own advisory fee, as everywhere else)
+  const al = await alignSeries(all, proxiesOf([model]), { gross: benchGross(bench, [model]), grossAll: !!opts.asBenchmark, live: liveTickers([model], bench) });
   if (al.dates.length < 3) return { error: 'Not enough price history yet for these tickers.', al };
   const i1 = toDate ? Math.max(1, _onOrBefore(al.dates, toDate)) : al.dates.length - 1, i0 = Math.min(i1 - 1, periodStart(al.dates, period, i1));
   // one continuous run from the earliest common date, then the requested window is cut out of it
@@ -1105,6 +1320,206 @@ async function runModel(model, period, toDate) {
   });
   if (bt.feeDaily) contrib.push({ t: 'FEE', target: 0, avgw: 0, ret: bt.feeDaily.reduce((a, x) => a * (1 + x), 1) - 1, ct: carino(bt.feeDaily, Rp, bt.r), act: carinoActive(bt.feeDaily, Rp, Rb, bt.r, bb.r) });
   return { bt, bb, sp, sb, contrib, al, i0, i1, rf, rfSrc: src, bench, full: periodFull(al.dates, period, i1), cal: calendarYears(bt), calB: calendarYears(bb) };
+}
+/* Several models on ONE common window (side-by-side comparison report). Every model and the benchmark run on the
+   same aligned dates, so the first date is set by the latest-starting ticker across all of them. */
+async function runModels(models, period, benchStr) {
+  const bench = parseBlend(benchStr || (models[0] && models[0].benchmark) || 'SPY');
+  const all = [...new Set([...models.flatMap(tickersOf), ...bench.map(b => b.t)])];
+  const al = await alignSeries(all, proxiesOf(models), { gross: benchGross(bench, models), live: liveTickers(models, bench) });
+  if (al.dates.length < 3) return { error: 'Not enough common price history yet for these models.', al };
+  const i1 = al.dates.length - 1, i0 = Math.min(i1 - 1, periodStart(al.dates, period, i1));
+  const bg = {}; bench.forEach(b => bg[b.t] = (bg[b.t] || 0) + b.w);
+  const bb = sliceBT(backtest(bg, al, 0, i1, 'M'), i0);
+  const { rf, src } = await riskFree(al, i0, i1);
+  const runs = models.map(m => { const bt = sliceBT(applyFee(backtest(scheduleOf(m), al, 0, i1, m.rebalance || 'Q'), m.fee, m.feeFreq, m.feeAccrue), i0); return { m, bt, sp: perfStats(bt, bb, rf), cal: calendarYears(bt) }; });
+  return { runs, bb, sb: perfStats(bb, null, rf), calB: calendarYears(bb), bench, al, i0, i1, rf, rfSrc: src, full: periodFull(al.dates, period, i1) };
+}
+/* Holdings side by side. lists = [[{t,w}...], ...] (weights in %, any total). Returns one row per ticker with each
+   list's weight (normalized to 100), the change vs the base list, and a status vs base; plus overlap/turnover per list. */
+function cmpHoldings(lists, base = 0) {
+  const norm = l => { const g = {}; (l || []).filter(h => h.t && +h.w > 0).forEach(h => g[h.t] = (g[h.t] || 0) + +h.w); const s = Object.values(g).reduce((a, b) => a + b, 0) || 1; Object.keys(g).forEach(k => g[k] = g[k] / s * 100); return g; };
+  const W = lists.map(norm), B = W[base] || {};
+  const keys = [...new Set(W.flatMap(Object.keys))];
+  const rows = keys.map(t => {
+    const w = W.map(g => g[t] || 0), d = w.map(x => x - (B[t] || 0));
+    const st = w.map((x, i) => i === base ? '' : !B[t] && x ? 'ADDED' : B[t] && !x ? 'REMOVED' : Math.abs(d[i]) < 0.005 ? '' : d[i] > 0 ? 'UP' : 'DOWN');
+    return { t, w, d, st, max: Math.max(...w) };
+  }).sort((a, b) => (b.w[base] - a.w[base]) || (b.max - a.max) || (a.t < b.t ? -1 : 1));
+  const sum = W.map((g, i) => {
+    const ks = new Set([...Object.keys(g), ...Object.keys(B)]); let ov = 0, ch = 0;
+    ks.forEach(k => { ov += Math.min(g[k] || 0, B[k] || 0); ch += Math.abs((g[k] || 0) - (B[k] || 0)); });
+    return { n: Object.keys(g).length, overlap: ov, turnover: ch / 2, added: rows.filter(r => r.st[i] === 'ADDED').length, removed: rows.filter(r => r.st[i] === 'REMOVED').length, changed: rows.filter(r => r.st[i] === 'UP' || r.st[i] === 'DOWN').length };
+  });
+  return { rows, sum };
+}
+/* ---- comparison analytics (Compare models page + Click Report) ---- */
+/* Each holding's contribution to the model's growth over the window, in growth-of-$1 terms: the sum over days of
+   (weight × return × value before the day). Sums exactly to the gross (pre-fee) growth: val_end_gross − 1. */
+function dollarContrib(bt) {
+  const out = {}; let v = 1; const n = bt.dates.length - 1, g = bt.gross || bt.r;
+  for (const t of bt.T) out[t] = 0;
+  for (let i = 0; i < n; i++) { for (const t of bt.T) out[t] += (bt.c[t][i] || 0) * v; v *= 1 + g[i]; }
+  return { by: out, gross: v - 1, net: bt.val[bt.val.length - 1] - 1, fee: bt.val[bt.val.length - 1] - v };
+}
+/* Risk contribution: share of portfolio variance from each holding at weights w ({t: weight}, any total), using the
+   holdings' daily returns in bt.hr over the window. Returns annualized portfolio vol and each holding's share (sums to 1). */
+function riskContrib(bt, w) {
+  const T = bt.T.filter(t => (w[t] || 0) > 0 && bt.hr[t] && bt.hr[t].length > 20); if (!T.length) return null;
+  const tot = T.reduce((a, t) => a + w[t], 0), W = T.map(t => w[t] / tot), n = bt.hr[T[0]].length;
+  const mu = T.map(t => bt.hr[t].reduce((a, x) => a + x, 0) / n);
+  const cov = T.map((a, i) => T.map((b, j) => { let s = 0; for (let k = 0; k < n; k++) s += (bt.hr[a][k] - mu[i]) * (bt.hr[b][k] - mu[j]); return s / (n - 1); }));
+  const Sw = cov.map(row => row.reduce((a, x, j) => a + x * W[j], 0)), varp = W.reduce((a, x, i) => a + x * Sw[i], 0);
+  const share = {}, vol = {}; T.forEach((t, i) => { share[t] = varp > 0 ? W[i] * Sw[i] / varp : 0; vol[t] = Math.sqrt(cov[i][i] * 252); });
+  return { vol: Math.sqrt(varp * 252), share, hvol: vol, w: Object.fromEntries(T.map((t, i) => [t, W[i]])) };
+}
+/* rolling total return over `win` trading days, aligned to dates[win..] */
+function rollingRet(val, win) { const o = []; for (let i = win; i < val.length; i++) o.push(val[i] / val[i - win] - 1); return o; }
+function drawdownSeries(val) { let pk = -Infinity; return val.map(v => { pk = Math.max(pk, v); return v / pk - 1; }); }
+/* the deepest separate drawdowns: [{peak, trough, rec (date or null), depth, days (peak→recovery or →end)}] */
+function topDrawdowns(dates, val, k = 3) {
+  const out = []; let pk = 0, tr = 0, inDD = false;
+  for (let i = 1; i < val.length; i++) {
+    if (val[i] >= val[pk]) { if (inDD) { out.push({ pi: pk, ti: tr, ri: i }); inDD = false; } pk = i; tr = i; }
+    else { inDD = true; if (val[i] < val[tr]) tr = i; }
+  }
+  if (inDD) out.push({ pi: pk, ti: tr, ri: null });
+  return out.map(d => ({ peak: dates[d.pi], trough: dates[d.ti], rec: d.ri === null ? null : dates[d.ri], depth: val[d.ti] / val[d.pi] - 1, days: (d.ri === null ? val.length - 1 : d.ri) - d.pi }))
+    .sort((a, b) => a.depth - b.depth).slice(0, k);
+}
+function corrOf(a, b) { const n = Math.min(a.length, b.length); if (n < 3) return null; let ma = 0, mb = 0; for (let i = 0; i < n; i++) { ma += a[i]; mb += b[i]; } ma /= n; mb /= n; let sab = 0, saa = 0, sbb = 0; for (let i = 0; i < n; i++) { const x = a[i] - ma, y = b[i] - mb; sab += x * y; saa += x * x; sbb += y * y; } return saa && sbb ? sab / Math.sqrt(saa * sbb) : null; }
+/* month-end returns from a value series: [{m:'YYYY-MM', r}] (first month partial) */
+/* Calendar-month returns. A month that holds only the window's starting close (e.g. a period starting Dec 31) has no
+   returns in it and is not counted (it used to show up as a 13th month at 0%). */
+function monthlyOf(dates, val) { const o = []; let prev = val[0], cur = null, last = null, nObs = 0; dates.forEach((d, i) => { const m = d.slice(0, 7); if (cur && m !== cur) { if (nObs) o.push({ m: cur, r: last / prev - 1 }); prev = last; nObs = 0; } cur = m; last = val[i]; if (i > 0) nObs++; }); if (cur && nObs) o.push({ m: cur, r: last / prev - 1 }); return o; }
+/* ---- risk score (Research Terminal's own scale; not Nitrogen's Risk Number) ----
+   Score 1–99 = annualized volatility scaled linearly so 0% → 1 and 30% → 99 (a long-run S&P 500 at ~16% ≈ 53).
+   95% six-month range from the period's mean and volatility of daily returns, assuming normal returns:
+   mean×126 ± 1.96 × vol × √126 (log-free, simple). Actual best/worst six months from rolling 126-day windows. */
+function riskScore(bt) {
+  const r = bt.r, n = r.length; if (n < 40) return null;
+  const mu = r.reduce((a, x) => a + x, 0) / n, sd = Math.sqrt(r.reduce((a, x) => a + (x - mu) ** 2, 0) / (n - 1)), vol = sd * Math.sqrt(252);
+  const score = Math.max(1, Math.min(99, Math.round(1 + vol / 0.30 * 98)));
+  const m6 = mu * 126, s6 = sd * Math.sqrt(126);
+  const roll = n >= 126 ? rollingRet(bt.val, 126) : [];
+  return { score, vol, lo: m6 - 1.96 * s6, hi: m6 + 1.96 * s6, mid: m6, worst6: roll.length ? Math.min(...roll) : null, best6: roll.length ? Math.max(...roll) : null, n6: roll.length };
+}
+/* ordinary least squares with intercept: y (array), X (array of k columns, each an array). Returns alpha, betas,
+   standard errors, t-stats and R². Solves the normal equations by Gauss-Jordan with partial pivoting. */
+function olsMulti(y, X) {
+  const n = y.length, k = X.length + 1; if (n <= k + 2) return null;
+  const col = i => i === 0 ? null : X[i - 1], val = (i, r) => i === 0 ? 1 : X[i - 1][r];
+  const A = Array.from({ length: k }, (_, i) => Array.from({ length: k }, (_, j) => { let s = 0; for (let r = 0; r < n; r++) s += val(i, r) * val(j, r); return s; }));
+  const b = Array.from({ length: k }, (_, i) => { let s = 0; for (let r = 0; r < n; r++) s += val(i, r) * y[r]; return s; });
+  // invert A
+  const M = A.map((row, i) => [...row, ...Array.from({ length: k }, (_, j) => +(i === j))]);
+  for (let c = 0; c < k; c++) { let p = c; for (let r = c + 1; r < k; r++) if (Math.abs(M[r][c]) > Math.abs(M[p][c])) p = r; if (Math.abs(M[p][c]) < 1e-14) return null; [M[c], M[p]] = [M[p], M[c]]; const d = M[c][c]; for (let j = 0; j < 2 * k; j++) M[c][j] /= d; for (let r = 0; r < k; r++) if (r !== c) { const f = M[r][c]; if (f) for (let j = 0; j < 2 * k; j++) M[r][j] -= f * M[c][j]; } }
+  const inv = M.map(row => row.slice(k)), coef = inv.map(row => row.reduce((a, x, j) => a + x * b[j], 0));
+  let ssr = 0, my = y.reduce((a, x) => a + x, 0) / n, sst = 0;
+  for (let r = 0; r < n; r++) { let f = 0; for (let i = 0; i < k; i++) f += coef[i] * val(i, r); ssr += (y[r] - f) ** 2; sst += (y[r] - my) ** 2; }
+  const s2 = ssr / (n - k), se = inv.map((row, i) => Math.sqrt(Math.max(0, row[i] * s2)));
+  return { alpha: coef[0], beta: coef.slice(1), se: se.slice(1), seA: se[0], t: coef.slice(1).map((c, i) => se[i + 1] ? c / se[i + 1] : null), tA: se[0] ? coef[0] / se[0] : null, r2: sst ? 1 - ssr / sst : null, n };
+}
+/* weekly (Friday-close) returns from aligned dates/values, keyed by ISO week end date */
+function weeklyOf(dates, val) { const o = {}; let prevV = val[0], lastV = null, lastD = null, wk = null; const wkey = d => { const t = Date.parse(d + 'T00:00:00Z'), day = new Date(t).getUTCDay(); return new Date(t + ((5 - day + 7) % 7) * 864e5).toISOString().slice(0, 10); };
+  dates.forEach((d, i) => { const k = wkey(d); if (wk && k !== wk) { o[wk] = lastV / prevV - 1; prevV = lastV; } wk = k; lastV = val[i]; lastD = d; }); if (wk) o[wk] = lastV / prevV - 1; return o; }
+/* ---- cheapest mix with less overlap ----
+   Find fund weights w (≥ 0, sum 1) that keep a model's exposures while costing less and overlapping less. Minimizes
+     A·Σ_k Wk·(H_k·w − h_k)²        holdings exposure gap (look-through stocks, asset classes, sectors, regions, style)
+   + B·252·Var(R·w − r)             returns tracking: squared annual tracking error vs the model (daily returns)
+   + λ·er·w                          weighted expense ratio (fraction)
+   + μ·Σ_{i≠j} w_i·w_j·OV_ij          overlap between the funds chosen (OV = share of holdings in common)
+   by projected gradient onto the simplex, then drops the smallest fund and re-solves until at most K funds are
+   left, each at least minW. Inputs are plain arrays so the engine can be tested on its own. */
+function projSimplex(v) { const u = v.slice().sort((a, b) => b - a); let css = 0, th = 0; for (let i = 0; i < u.length; i++) { css += u[i]; const t = (css - 1) / (i + 1); if (u[i] - t > 0) th = t; } return v.map(x => Math.max(0, x - th)); }
+function cheapMix(o) {
+  const n = o.er.length, K = o.K || n, minW = o.minW ?? 0.02, A = o.A ?? 1, B = o.B ?? 1, lam = o.lam ?? 0.05, mu = o.mu ?? 0;
+  const nk = o.h.length, T = o.r ? o.r.length : 0;
+  // quadratic form: f(w) = wᵀQw − 2cᵀw + gᵀw (+ constant)
+  const Q = Array.from({ length: n }, () => new Array(n).fill(0)), c = new Array(n).fill(0), g = o.er.map(e => lam * e);
+  for (let k = 0; k < nk; k++) { const wk = A * (o.Wk ? o.Wk[k] : 1); if (!wk) continue; for (let i = 0; i < n; i++) { const hi = o.H[i][k]; if (!hi) continue; c[i] += wk * hi * o.h[k]; for (let j = 0; j < n; j++) if (o.H[j][k]) Q[i][j] += wk * hi * o.H[j][k]; } }
+  if (T > 2 && B) {
+    const mr = o.R.map(x => x.reduce((a, b) => a + b, 0) / T), mt = o.r.reduce((a, b) => a + b, 0) / T, f = B * 252 / (T - 1);
+    for (let i = 0; i < n; i++) { let sc = 0; for (let t = 0; t < T; t++) sc += (o.R[i][t] - mr[i]) * (o.r[t] - mt); c[i] += f * sc;
+      for (let j = i; j < n; j++) { let s2 = 0; for (let t = 0; t < T; t++) s2 += (o.R[i][t] - mr[i]) * (o.R[j][t] - mr[j]); Q[i][j] += f * s2; if (j !== i) Q[j][i] += f * s2; } }
+  }
+  if (mu && o.OV) for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) if (i !== j) Q[i][j] += mu * o.OV[i][j];
+  const solve = act => {
+    const idx = act.map((a, i) => a ? i : -1).filter(i => i >= 0), m = idx.length; if (!m) return new Array(n).fill(0);
+    // Lipschitz constant of the gradient (2·largest eigenvalue of Q on the active set), by power iteration
+    let v = new Array(m).fill(1 / Math.sqrt(m)), L = 1e-12;
+    for (let it = 0; it < 60; it++) { const u = idx.map(i => idx.reduce((a, j, q) => a + Q[i][j] * v[q], 0)); const nu = Math.hypot(...u) || 1e-12; L = nu; v = u.map(x => x / nu); }
+    const step = 1 / (2 * L + 1e-12);
+    let w = new Array(m).fill(1 / m), y = w.slice(), tk = 1;
+    for (let it = 0; it < 4000; it++) {   // FISTA (accelerated projected gradient)
+      const grad = idx.map((i, p) => 2 * idx.reduce((a, j, q) => a + Q[i][j] * y[q], 0) - 2 * c[i] + g[i]);
+      const wn = projSimplex(y.map((x, p) => x - step * grad[p])), tn = (1 + Math.sqrt(1 + 4 * tk * tk)) / 2;
+      let diff = 0; y = wn.map((x, p) => { diff += Math.abs(x - w[p]); return x + (tk - 1) / tn * (x - w[p]); }); w = wn; tk = tn;
+      if (diff < 1e-10) break;
+    }
+    const full = new Array(n).fill(0); idx.forEach((i, p) => full[i] = w[p]); return full;
+  };
+  const act = new Array(n).fill(true); (o.exclude || []).forEach(i => act[i] = false);
+  let w = solve(act);
+  for (let guard = 0; guard < n; guard++) {
+    const on = w.map((x, i) => act[i] && x > 1e-6 ? i : -1).filter(i => i >= 0);
+    act.forEach((a, i) => { if (a && !on.includes(i)) act[i] = false; });
+    const small = on.filter(i => w[i] < minW);
+    if (on.length <= K && !small.length) break;
+    const drop = on.reduce((a, i) => w[i] < w[a] ? i : a, on[0]); act[drop] = false; w = solve(act);
+  }
+  const obj = wv => { let q = 0; for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) q += wv[i] * Q[i][j] * wv[j]; return q - 2 * c.reduce((a, x, i) => a + x * wv[i], 0) + g.reduce((a, x, i) => a + x * wv[i], 0); };
+  return { w: w.map(x => x < 1e-6 ? 0 : x), obj: obj(w) };
+}
+/* ---- custom assets (#CODE) ----
+   An asset with no market feed (a house, farmland, a business, a coin, an annuity, a private fund, a single bond…)
+   is a list of dated valuations plus optional yearly income. customSeriesFrom turns it into a daily total-return
+   series on market trading dates so models, back-tests and comparisons treat it like any ticker:
+   · between valuations the value moves geometrically (a constant daily rate); after the last one it stays flat
+   · income minus costs (% a year: rent, cash rent, interest, an annuity's credited rate; upkeep, storage) accrues daily, reinvested
+   · appraisal smoothing can be corrected (Geltner): period returns r* = (r − ρ·r₋₁) / (1 − ρ), ρ = lag-1
+     autocorrelation of the valuation-to-valuation returns (estimated when there are 8+ of them, or typed in). */
+const ASSET_KINDS = [['real', 'Real estate', 'Real estate'], ['land', 'Land / farmland', 'Real estate'], ['biz', 'Private business', 'Private equity'], ['pe', 'Private fund / alternative', 'Alternatives'], ['coll', 'Collectible', 'Collectibles'], ['metal', 'Precious metal (physical)', 'Precious metals'], ['annuity', 'Annuity', 'Annuities'], ['bond', 'Single bond / note', 'Bonds'], ['stock', 'Private or single stock', 'Stocks'], ['cash', 'Cash / CD', 'Cash'], ['other', 'Other', 'Other']];
+const assetKind = k => ASSET_KINDS.find(x => x[0] === k) || ASSET_KINDS[ASSET_KINDS.length - 1];
+function assetByRef(t) { const c = String(t || '').replace(/^#/, '').toUpperCase(); return (WS.assets || []).find(a => String(a.code || '').toUpperCase() === c) || null; }
+function assetRho(pts) {
+  const r = []; for (let i = 1; i < pts.length; i++) if (pts[i - 1][1] > 0) r.push(pts[i][1] / pts[i - 1][1] - 1);
+  if (r.length < 8) return null; const m = r.reduce((a, b) => a + b, 0) / r.length; let num = 0, den = 0;
+  for (let i = 0; i < r.length; i++) { den += (r[i] - m) ** 2; if (i) num += (r[i] - m) * (r[i - 1] - m); }
+  return den ? Math.max(0, Math.min(0.9, num / den)) : null;
+}
+function customSeriesFrom(a, tdates) {
+  let pts = (a.pts || []).filter(p => p && p[0] && isFinite(+p[1]) && +p[1] > 0).map(p => [String(p[0]).slice(0, 10), +p[1]]).sort((x, y) => x[0] < y[0] ? -1 : 1);
+  pts = pts.filter((p, i) => !i || p[0] !== pts[i - 1][0]);
+  if (!pts.length) return null;
+  let rho = null; if (a.desmooth) { rho = a.rho !== undefined && a.rho !== null && a.rho !== '' ? +a.rho : assetRho(pts); if (!isFinite(rho) || rho <= 0) rho = null; else rho = Math.min(0.9, rho); }   // a typed ρ ≥ 1 divided by zero (audit Dec 20, 2026)
+  if (rho && pts.length > 2) {   // de-smooth period returns, keep the first value and the dates
+    const out = [pts[0]]; let prev = null;
+    for (let i = 1; i < pts.length; i++) { const r = pts[i][1] / pts[i - 1][1] - 1, rs = prev === null ? r : (r - rho * prev) / (1 - rho); prev = r; out.push([pts[i][0], out[i - 1][1] * Math.max(0.01, 1 + rs)]); }
+    pts = out;
+  }
+  const d0 = pts[0][0], dates = tdates.filter(d => d >= d0); if (!dates.length || dates[0] !== d0) dates.unshift(d0);
+  const yd = ((+a.yld || 0) - (+a.cost || 0)) / 100, dayMs = 864e5, t = d => Date.parse(d + 'T00:00:00Z');
+  const c = []; let j = 0;
+  for (const d of dates) {
+    while (j + 1 < pts.length && pts[j + 1][0] <= d) j++;
+    let v;
+    if (j + 1 < pts.length) { const [da, va] = pts[j], [db, vb] = pts[j + 1], f = (t(d) - t(da)) / (t(db) - t(da)); v = va * Math.pow(vb / va, f); }
+    else v = pts[pts.length - 1][1];
+    c.push(v);
+  }
+  // income: reinvested daily on calendar time
+  const ac = c.slice(); let acc = 1;
+  for (let i = 1; i < dates.length; i++) { acc *= Math.pow(1 + yd, (t(dates[i]) - t(dates[i - 1])) / dayMs / 365.25); ac[i] = c[i] * acc; }
+  const gaps = pts.slice(1).map((p, i) => (t(p[0]) - t(pts[i][0])) / dayMs).sort((x, y) => x - y);
+  return { d: dates, c, ac, rho, obsDays: gaps.length ? gaps[gaps.length >> 1] : null };
+}
+async function customSeries(ref) {
+  const a = assetByRef(ref); if (!a) return null;
+  const spy = await prices('SPY'); const td = spy && spy.d ? spy.d : [];
+  const r = customSeriesFrom(a, td); if (!r) return null;
+  const k = 100 / r.ac[0], ac = r.ac.map(v => v * k);
+  return { t: ref.toUpperCase(), d: r.d, o: ac, h: ac, l: ac, c: r.c.map(v => v * k), ac, v: ac.map(() => 0), src: 'custom', rho: r.rho, obsDays: r.obsDays, _prep: true };
 }
 /* trailing return from a value series ending at its last date. key: '1D','1W','MTD','QTD','YTD','1M','3M','6M','1Y','3Y','5Y','10Y'
    returns null when the series doesn't reach back far enough; 3Y+ are annualized (CAGR) */
@@ -1220,7 +1635,7 @@ async function factorProfile(bt) {
 async function runSet(models, benchStr, period) {
   const bench = parseBlend(benchStr || 'SPY');
   const all = [...new Set([...models.flatMap(m => tickersOf(m)), ...bench.map(b => b.t)])];
-  const al = await alignSeries(all, proxiesOf(models));
+  const al = await alignSeries(all, proxiesOf(models), { gross: benchGross(bench, models), live: liveTickers(models, bench) });
   if (al.dates.length < 3) return { error: 'Not enough price history yet for these tickers.', al };
   const i1 = al.dates.length - 1, i0 = periodStart(al.dates, period);
   const { rf, src } = await riskFree(al, i0, i1);
@@ -1268,15 +1683,16 @@ function irsValue(s, acts, cal, ds, kind, basis = null) {   // basis: price per 
   const C = cal && cal.length ? cal : s.d, r0 = calRank(C, ds);
   const a = r0 - calRank(C, B.d), b = calRank(C, A.d) - r0;           // trading days before / after
   const mB = (B.h + B.l) / 2, mA = (A.h + A.l) / 2;
-  return { fmv: (b * mB + a * mA) / (a + b), method: `No trading that day — weighted average of the means on ${B.d} and ${A.d}, weighted inversely by trading days (${a === b ? 'equal weights' : `${fmtN(a)} before, ${fmtN(b)} after`}) — Reg. §20.2031-2(b)(1)`, used: [{ ...B, mean: mB, w: b / (a + b) }, { ...A, mean: mA, w: a / (a + b) }], factor: B.f };
+  return { fmv: (b * mB + a * mA) / (a + b), method: `${_idx(C, ds) >= 0 ? 'No sales of this security that day' : 'Not a trading day'} — weighted average of the means on ${B.d} and ${A.d}, weighted inversely by trading days (${a === b ? 'equal weights' : `${fmtN(a)} before, ${fmtN(b)} after`}) — Reg. §20.2031-2(b)(1)`, used: [{ ...B, mean: mB, w: b / (a + b) }, { ...A, mean: mA, w: a / (a + b) }], factor: B.f };
 }
 const fmtN = x => Number.isInteger(x) ? String(x) : x.toFixed(1);
 /* alternate valuation date: six months after death (same day of the month, or the last day if that month is shorter) */
 function avdDate(ds) { return _shiftD(ds, -6); }
-/* dividends that went ex within the 45 days before death (possible receivable per Reg. §20.2031-2(i)), per share as of the date */
+/* dividends that went ex within the 45 days before death (possible receivable per Reg. §20.2031-2(i)), per share as held on the
+   date of death (a split between the ex-date and death is undone; audit Dec 20, 2026: it used the ex-date's share basis) */
 function exDividendsNear(acts, ds, days = 45) {
   const lo = new Date(Date.parse(ds) - days * 864e5).toISOString().slice(0, 10);
   // Reg. §20.2031-2(i): a dividend is a receivable when death falls on/after the ex-date but before payment.
   // FMP rows carry [ex, amount, pay, record, declared, paid]; older Yahoo rows have no pay date -> 'check'.
-  return ((acts && acts.divs) || []).filter(([d]) => d > lo && d <= ds).map(([d, amt, pay, rec]) => ({ d, amt: amt * splitFactorAfter(acts, d), pay: pay || null, rec: rec || null, status: !pay ? 'check' : pay > ds ? 'receivable' : 'paid' }));
+  return ((acts && acts.divs) || []).filter(([d]) => d > lo && d <= ds).map(([d, amt, pay, rec]) => ({ d, amt: amt * splitFactorAfter(acts, ds), pay: pay || null, rec: rec || null, status: !pay ? 'check' : pay > ds ? 'receivable' : 'paid' }));
 }

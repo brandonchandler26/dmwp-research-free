@@ -26,7 +26,7 @@ Open https://github.com/settings/personal-access-tokens/new and set:
 
 * Token name: `Research Terminal` · Expiration: **1 year**
 * Repository access: **Only select repositories** → your `research-terminal` copy
-* Repository permissions → **Read and write** for: **Actions**, **Contents**, **Secrets**
+* Repository permissions → **Read and write** for: **Actions**, **Contents**, **Secrets**, **Workflows**
 * **Generate token** and copy it (starts with `github_pat_`)
 
 ## 4. Paste your keys into the app
@@ -45,6 +45,17 @@ The app opens automatically when your data is ready.
 Open the app link on the other device and tap **Start here** → fill in step 4 again, ticking **"I already finished
 setup on another device"** (no Tiingo key needed). Your models and watchlists sync through your copy.
 
+## Updating your robot
+
+When a newer version exists, the app shows a short message and **Menu → Setup & keys** has an **Update my robot** button. It
+replaces the robot's own files in your copy (scripts and schedules) in one commit and starts a data run. Your models,
+watchlists, keys, data and added tickers stay as they are.
+
+Made your copy before December 21, 2026? Add one permission to your token first: GitHub → Settings → Developer settings →
+Fine-grained tokens → your token → Edit → Repository permissions → **Workflows: Read and write**. The token itself stays the
+same. This update also repairs the world indexes, futures, currencies and movers on the Markets page, which did not load
+in earlier copies.
+
 ## Troubleshooting
 
 | What you see | Fix |
@@ -54,6 +65,7 @@ setup on another device"** (no Tiingo key needed). Your models and watchlists sy
 | "couldn't start your robot" | Open your repo's Actions tab, enable workflows if GitHub asks, then tap Save again. The token needs Actions: Read and write. |
 | "Finnhub didn't accept that key" | Copy the key again from your Finnhub dashboard. |
 | The daily run fails | Usually a mistyped Tiingo token. Menu → Setup & keys → Change keys, re-enter, save. |
+| "your token can't save the update" | The token needs Workflows and Contents: Read and write (see Updating your robot). |
 | Some prices missing | Tiingo's free plan covers 500 different tickers a month; the robot uses Yahoo for the rest. |
 
 Free data plans are licensed for your own personal use. Use your own keys and don't share them or your data.

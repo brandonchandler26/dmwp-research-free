@@ -33,7 +33,7 @@ ECON = [  # FMP name, label, unit, group
     ("retailSales", "Retail sales", "$m", "Consumer"), ("consumerSentiment", "Consumer sentiment (UMich)", "index", "Consumer"),
     ("totalVehicleSales", "Vehicle sales", "m units", "Consumer"), ("retailMoneyFunds", "Retail money funds", "$bn", "Consumer"),
     ("unemploymentRate", "Unemployment rate", "%", "Jobs"), ("totalNonfarmPayroll", "Nonfarm payrolls", "thousands", "Jobs"), ("initialClaims", "Initial jobless claims", "claims", "Jobs"),
-    ("CPI", "CPI", "index", "Inflation"), ("inflationRate", "Inflation rate", "%", "Inflation"),
+    ("CPI", "CPI", "index", "Inflation"), ("inflationRate", "10-year breakeven inflation (market-implied)", "%", "Inflation"),
     ("federalFunds", "Fed funds rate", "%", "Rates"), ("30YearFixedRateMortgageAverage", "30-yr mortgage", "%", "Rates"),
     ("15YearFixedRateMortgageAverage", "15-yr mortgage", "%", "Rates"), ("3MonthOr90DayRatesAndYieldsCertificatesOfDeposit", "3-month CD rate", "%", "Rates"),
     ("commercialBankInterestRateOnCreditCardPlansAllAccounts", "Credit card rate", "%", "Rates"),

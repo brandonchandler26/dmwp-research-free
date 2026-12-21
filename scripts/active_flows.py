@@ -38,8 +38,8 @@ def main():
         for t, days in changes.items():
             # latest day only for d1 (each fund's most recent comparison); all days in range otherwise
             use = [d for d in days if d["d"] >= cut]
-            if w == "d1" and use:
-                use = use[-1:]
+            if w == "d1":      # each fund's most recent day WITH trades (a weekend run records an empty day)
+                use = [d for d in use if any(e.get("type") in TRADES and e.get("tk") for e in d.get("ev", []))][-1:]
             agg = {}
             for d in use:
                 for e in d.get("ev", []):
@@ -51,15 +51,27 @@ def main():
                     a["types"].append(e["type"]); a["d"] = d["d"]
                     if e.get("relChg") is not None:
                         a["rel"].append(e["relChg"])
+                    elif e["type"] == "EXIT":
+                        a["rel"].append(-100.0)
             pf = {"buys": [], "sells": []}
             for k, a in agg.items():
                 buy = a["usd"] > 0 or (a["usd"] == 0 and any(x in ("NEW", "ADD") for x in a["types"]))
-                typ = "NEW" if "NEW" in a["types"] else "EXIT" if "EXIT" in a["types"] else a["types"][-1]
+                # the label follows the net trade over the window, not the last day's type
+                if buy:
+                    typ = "NEW" if "NEW" in a["types"] else "ADD"
+                else:
+                    typ = "EXIT" if a["types"][-1] == "EXIT" else "TRIM"
+                rel = None
+                if a["rel"] and "NEW" not in a["types"]:          # share changes compound; they do not add
+                    g = 1.0
+                    for r in a["rel"]:
+                        g *= 1 + r / 100
+                    rel = round((g - 1) * 100, 2)
                 s = stocks.setdefault(k, {"tk": k, "nm": a["nm"], "buy": 0, "sell": 0, "netUsd": 0, "buyUsd": 0, "sellUsd": 0, "f": []})
                 s["buy" if buy else "sell"] += 1
                 s["netUsd"] += a["usd"]
                 s["buyUsd" if buy else "sellUsd"] += a["usd"]
-                s["f"].append([t, issuer[t], round(a["usd"]), typ, round(sum(a["rel"]), 2) if a["rel"] else None, a["d"]])
+                s["f"].append([t, issuer[t], round(a["usd"]), typ, rel, a["d"]])
                 pf["buys" if buy else "sells"].append([k, round(a["usd"]), typ])
             pf["buys"].sort(key=lambda x: -x[1]); pf["sells"].sort(key=lambda x: x[1])
             per_fund[t] = {"buys": pf["buys"][:15], "sells": pf["sells"][:15]}

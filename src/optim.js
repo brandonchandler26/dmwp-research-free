@@ -112,7 +112,14 @@ const OPT = (() => {
     months = months.filter(mo => mo >= (from || '').slice(0, 7));
     // drop the latest month unless its last price is the month's final weekday (a partial month would be annualized as a full one)
     const last = real.length ? Math.max(...tickers.map((t, k) => t === 'CASH' ? '' : series[k].d.filter(x => x <= to).slice(-1)[0]).filter(Boolean).map(x => Date.parse(x + 'T12:00:00Z'))) : 0;
-    if (months.length && last) { let nx = new Date(last + 864e5); while (nx.getUTCDay() === 0 || nx.getUTCDay() === 6) nx = new Date(nx.getTime() + 864e5); if (nx.toISOString().slice(0, 7) === months[months.length - 1]) months.pop(); }
+    if (months.length && last) {
+      // a month is finished when its last price is on/after the month's last trading day: weekdays left in it count only
+      // when they are not market holidays (audit L5: March 2024 ended on Good Friday, Mar 29, and was dropped)
+      const lm = months[months.length - 1], cal = (series.find(S => S && S.d && S.d.length) || {}).d || [];
+      let nx = new Date(last + 864e5), open = false;
+      while (nx.toISOString().slice(0, 7) === lm) { const w = nx.getUTCDay(), ds = nx.toISOString().slice(0, 10); if (w > 0 && w < 6 && !isHoliday(ds) && !(cal.length && ds <= cal[cal.length - 1] && !cal.includes(ds))) { open = true; break; } nx = new Date(nx.getTime() + 864e5); }
+      if (open) months.pop();
+    }
     const R = tickers.map(() => []);
     for (let i = 1; i < months.length; i++) maps.forEach((m, k) => R[k].push(m ? m[months[i]] / m[months[i - 1]] - 1 : 0));
     return { months: months.slice(1), R };

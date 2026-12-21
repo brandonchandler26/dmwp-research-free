@@ -40,7 +40,9 @@ function bsGamma(S, K, T, iv, r = 0.04) {
   const sT = iv * Math.sqrt(T), d1 = (Math.log(S / K) + (r + iv * iv / 2) * T) / sT;
   return nPdf(d1) / (S * sT);
 }
-const gexYears = (exp, now = Date.now()) => Math.max(1 / (365 * 24), (Date.parse(exp + 'T16:00:00-05:00') - now) / (365 * 864e5));
+/* 4:00 pm New York on the expiry date, in daylight time too (EDT is UTC-4, EST UTC-5) */
+const nyClose = exp => { const m = /GMT([+-]\d+)/.exec(new Date(exp + 'T16:00:00Z').toLocaleString('en-US', { timeZone: 'America/New_York', timeZoneName: 'shortOffset' })); const h = m ? -(+m[1]) : 5; return Date.parse(exp + 'T16:00:00Z') + h * 36e5; };
+const gexYears = (exp, now = Date.now()) => Math.max(1 / (365 * 24), (nyClose(exp) - now) / (365 * 864e5));
 
 /* Pure: contracts [{k, type:'call'|'put', exp, oi, g, iv, vol}] + spot -> exposures */
 function gexCompute(C, S, now = Date.now()) {
@@ -143,28 +145,69 @@ function gexBarsSVG(G) {
   return `<svg viewBox="0 0 ${W} ${rows.length * H + 12}" width="100%" style="background:#fff;border-radius:8px"><line x1="${x0}" x2="${x0}" y1="0" y2="${rows.length * H + 12}" stroke="#ccc"/>${bars}${line(S, '#D4A017', 'Spot')}${line(G.flip, '#7A5AA6', 'Flip')}</svg>`;
 }
 
+/* where a profile crosses zero (linear between grid points), nearest to spot first */
+function gexCrossings(grid, prof, S) {
+  const out = [];
+  for (let i = 1; i < grid.length; i++) if (isNum(prof[i - 1]) && isNum(prof[i]) && (prof[i - 1] <= 0) !== (prof[i] <= 0)) out.push(grid[i - 1] + (grid[i] - grid[i - 1]) * (0 - prof[i - 1]) / (prof[i] - prof[i - 1]));
+  return out.sort((a, b) => Math.abs(a - S) - Math.abs(b - S));
+}
+/* Gamma profile: dealers' total gamma ($ per 1% move) if the index moved to each price. Above the zero line dealers are
+   long gamma (they sell rallies and buy dips: moves dampened); below it they are short gamma (they sell into drops and
+   buy into rips: moves amplified). The flip is where the line crosses zero. Each region, the zero line, spot and every
+   crossing are labelled on the chart, and the headline flip is checked against the line drawn (Dec 2026: the labels
+   floated in the corners with no axis, and a near-term flip from the summary had no line on this chart). */
 function gexProfileSVG(G) {
-  const W = 360, H = 170, p = G.prof, g = G.grid, mn = Math.min(0, ...p), mx = Math.max(0, ...p), X = i => 30 + i / (g.length - 1) * (W - 40), Y = v => 10 + (mx - v) / ((mx - mn) || 1) * (H - 30);
-  const xs = x => 30 + (x - g[0]) / (g[g.length - 1] - g[0]) * (W - 40);
-  const path = p.map((v, i) => `${i ? 'L' : 'M'}${X(i).toFixed(1)},${Y(v).toFixed(1)}`).join('');
-  const ticks = [0, 20, 40, 60, 80].map(i => `<text x="${X(i)}" y="${H - 6}" font-size="9" text-anchor="middle" fill="#5B6474">${fmt.p(g[i], 0)}</text>`).join('');
-  return `<svg viewBox="0 0 ${W} ${H}" width="100%" style="background:#fff;border-radius:8px"><line x1="30" x2="${W - 10}" y1="${Y(0)}" y2="${Y(0)}" stroke="#999" stroke-dasharray="2 3"/>
-    <path d="${path}" fill="none" stroke="#00205B" stroke-width="1.8"/><line x1="${xs(G.S)}" x2="${xs(G.S)}" y1="8" y2="${H - 18}" stroke="#D4A017" stroke-dasharray="4 3"/>
-    ${G.flip ? `<line x1="${xs(G.flip)}" x2="${xs(G.flip)}" y1="8" y2="${H - 18}" stroke="#7A5AA6" stroke-dasharray="4 3"/>` : ''}${ticks}
-    <text x="32" y="18" font-size="9" fill="#1F8A4C">dealers long gamma (dampening)</text><text x="32" y="${H - 22}" font-size="9" fill="#C0392B">dealers short gamma (amplifying)</text></svg>`;
+  const W = 640, H = 270, L = 62, R = 14, T = 22, B = 34, g = G.grid, p = G.prof, pn = (G.profNear || []).some(isNum) ? G.profNear : null;
+  const vals = [...p, ...(pn || [])].filter(isNum), lo = Math.min(0, ...vals), hi = Math.max(0, ...vals), span = (hi - lo) || 1;
+  const mn = lo - span * 0.12, mx = hi + span * 0.12;      // room both sides of zero so each region shows
+  const X = x => L + (x - g[0]) / (g[g.length - 1] - g[0]) * (W - L - R), Y = v => T + (mx - v) / (mx - mn) * (H - T - B), y0 = Y(0);
+  const path = arr => arr.map((v, i) => isNum(v) ? `${i && isNum(arr[i - 1]) ? 'L' : 'M'}${X(g[i]).toFixed(1)},${Y(v).toFixed(1)}` : '').join('');
+  const bn = v => (v < 0 ? '−$' : '$') + (Math.abs(v) / 1e9).toFixed(Math.abs(v) >= 1e10 ? 0 : 1) + 'B';
+  const yt = [mx - (mx - mn) * 0.04, 0, mn + (mx - mn) * 0.04].map(v => `<text x="${L - 6}" y="${Y(v) + 3}" font-size="10" text-anchor="end" fill="#5B6474">${v === 0 ? '0' : bn(v)}</text>`).join('');
+  const xt = [0, .25, .5, .75, 1].map(f => g[0] + f * (g[g.length - 1] - g[0])).map(x => `<text x="${X(x)}" y="${H - 14}" font-size="10" text-anchor="middle" fill="#5B6474">${fmt.p(x, 0)}</text>`).join('');
+  const inR = x => isNum(x) && x >= g[0] && x <= g[g.length - 1];
+  const crossA = gexCrossings(g, p, G.S), crossN = pn ? gexCrossings(g, pn, G.S) : [];
+  const vline = (x, c, lab, row) => inR(x) ? `<line x1="${X(x)}" x2="${X(x)}" y1="${T - 4}" y2="${H - B}" stroke="${c}" stroke-width="1.5" stroke-dasharray="5 3"/><text x="${Math.min(W - R - 2, Math.max(L + 2, X(x)))}" y="${T - 8 + row * 11}" font-size="10" font-weight="700" text-anchor="${X(x) > W - 90 ? 'end' : X(x) < L + 60 ? 'start' : 'middle'}" fill="${c}">${lab}</text>` : '';
+  const dot = (x, c) => `<circle cx="${X(x)}" cy="${y0}" r="4" fill="#fff" stroke="${c}" stroke-width="2"/>`;
+  const flipShown = isNum(G.flip) && inR(G.flip);
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" style="background:#fff;border-radius:8px;font-family:inherit">
+    <rect x="${L}" y="${T}" width="${W - L - R}" height="${Math.max(0, y0 - T)}" fill="#1F8A4C" opacity=".06"/><rect x="${L}" y="${y0}" width="${W - L - R}" height="${Math.max(0, H - B - y0)}" fill="#C0392B" opacity=".06"/>
+    <text x="${L + 8}" y="${T + 14}" font-size="11" font-weight="700" fill="#1F8A4C">▲ Above 0: dealers long gamma</text><text x="${L + 8}" y="${T + 27}" font-size="10" fill="#1F8A4C">they sell rallies, buy dips → moves dampened</text>
+    <text x="${L + 8}" y="${H - B - 18}" font-size="11" font-weight="700" fill="#C0392B">▼ Below 0: dealers short gamma</text><text x="${L + 8}" y="${H - B - 5}" font-size="10" fill="#C0392B">they sell drops, buy rips → moves amplified</text>
+    <line x1="${L}" x2="${W - R}" y1="${y0}" y2="${y0}" stroke="#5B6474" stroke-width="1"/><line x1="${L}" x2="${L}" y1="${T}" y2="${H - B}" stroke="#ccc"/>
+    ${yt}${xt}<text x="12" y="${(T + H - B) / 2}" font-size="10" fill="#5B6474" transform="rotate(-90 12 ${(T + H - B) / 2})" text-anchor="middle">dealer gamma, $ per 1% move</text>
+    ${pn ? `<path d="${path(pn)}" fill="none" stroke="#2E8B8B" stroke-width="1.8" stroke-dasharray="6 3"/>` : ''}<path d="${path(p)}" fill="none" stroke="#00205B" stroke-width="2.2"/>
+    ${crossA.map(x => dot(x, '#00205B')).join('')}${crossN.map(x => dot(x, '#2E8B8B')).join('')}
+    ${vline(G.S, '#B8860B', 'Spot ' + fmt.p(G.S, 0), 0)}${flipShown ? vline(G.flip, '#7A5AA6', 'Flip ' + fmt.p(G.flip, 0), 1) : ''}${isNum(G.nearFlip) && inR(G.nearFlip) && Math.abs(G.nearFlip - (G.flip || 0)) > 1 ? vline(G.nearFlip, '#2E8B8B', 'Next-6-day flip ' + fmt.p(G.nearFlip, 0), 2) : ''}
+  </svg>${gexProfileNote(G, crossA, crossN, pn)}`;
+}
+function gexProfileNote(G, crossA, crossN, pn) {
+  const f = x => fmt.p(x, 0), inR = x => isNum(x) && x >= G.grid[0] && x <= G.grid[G.grid.length - 1];
+  const legend = `<span style="color:#00205B">━ all expirations</span>${pn ? ' · <span style="color:#2E8B8B">╍ next 6 days only</span>' : ''} · <span style="color:#B8860B">┆ spot</span> · <span style="color:#7A5AA6">┆ flip</span>`;
+  const parts = [];
+  if (crossA.length) parts.push(`The all-expirations line crosses zero at <b>${crossA.map(f).join(', ')}</b>: ${G.S > crossA[0] ? 'above' : 'below'} that level dealers are ${G.S > crossA[0] ? 'long' : 'short'} gamma.`);
+  else parts.push(`The all-expirations line stays ${G.prof.filter(isNum).every(v => v > 0) ? 'above' : 'below'} zero across the whole range shown: no flip within it for all expirations together.`);
+  if (pn) parts.push(crossN.length ? `Counting only options expiring in the next 6 days, it crosses at <b>${crossN.map(f).join(', ')}</b>.` : 'Counting only the next 6 days of expirations, it does not cross zero here either.');
+  if (isNum(G.flip)) { const near = [...crossA, ...crossN].some(x => Math.abs(x - G.flip) / G.flip < 0.002); parts.push(`The flip level in the summary (${f(G.flip)}) ${!inR(G.flip) ? 'is outside this range' : near ? 'is the crossing marked here' : `comes from the strike-by-strike data for the expirations selected above, which is a different set of options from this ±5% profile, so it need not sit on this line`}.`); }
+  return `<p class="tiny" style="margin:6px 0 2px">${legend}</p><p class="tiny muted">${parts.join(' ')}</p>`;
 }
 
 const gexBn = v => isNum(v) ? (v < 0 ? '−$' : '$') + (Math.abs(v) / 1e9).toFixed(2) + 'B' : '—';
 async function mxGex(B) {
-  const st = Object.assign({ sym: 'SPY', days: '45' }, LS.get('dmwp:gex', {}));
-  if (!MV.on()) {
-    B.innerHTML = `<div class="card"><h2>Dealer gamma</h2><p class="small">Add your <b>Massive</b> options key in <a href="#/settings">Settings</a> (Options Starter or higher — the chain snapshot isn't on the free Basic plan). It stays in this browser only, like your FMP key, and everything is computed here: nothing from Massive goes into the public repo.</p></div>`;
+  const st = Object.assign({ sym: 'SPY', days: '45', src: '' }, LS.get('dmwp:gex', {}));
+  const mv = MV.on(), ty = typeof TY !== 'undefined' && TY.on();
+  if (!mv && !ty) {
+    B.innerHTML = `<div class="card"><h2>Dealer gamma</h2><p class="small">Add an options key in <a href="#/settings">Settings</a>: <b>Tradytics</b> (free plan works — ready-made dealer gamma, walls and flip for about 2,500 tickers, plus options flow) or <b>Massive</b> (Options Starter or higher — the app computes gamma from the raw option chain). Keys stay in this browser only, like your FMP key: nothing from either goes into the public repo.</p></div>`;
     return;
   }
-  B.innerHTML = `<div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:8px">${segHTML('gxSym', Object.keys(GEX_UL).map(k => [k, k]), st.sym)}${segHTML('gxDays', [['0', 'Today (0DTE)'], ['7', '1 week'], ['45', '45 days']], st.days)}<button class="btn sm" id="gxGo">↻ Reload</button></div>
-    <div id="gxOut"><p class="muted small">Loading the option chain…</p></div>`;
+  if ((st.src === 'massive' && !mv) || (st.src === 'tradytics' && !ty) || !st.src) st.src = mv ? 'massive' : 'tradytics';
+  if (st.src === 'massive' && !GEX_UL[st.sym]) st.sym = 'SPY';
+  const isTy = st.src === 'tradytics', custom = isTy && !GEX_UL[st.sym];
+  B.innerHTML = `<div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:8px;align-items:center">${mv && ty ? `<span class="tiny muted">Source</span>${segHTML('gxSrc', [['massive', 'Massive'], ['tradytics', 'Tradytics']], st.src)}` : ''}${segHTML('gxSym', Object.keys(GEX_UL).map(k => [k, k]), custom ? '' : st.sym)}${isTy ? `<input class="in sm" id="gxTk" placeholder="Any ticker" value="${custom ? esc(st.sym) : ''}" style="width:96px" autocapitalize="characters" autocorrect="off" spellcheck="false">` : ''}${segHTML('gxDays', [['0', 'Today (0DTE)'], ['7', '1 week'], ['45', '45 days']], st.days)}<button class="btn sm" id="gxGo">↻ Reload</button></div>
+    <div id="gxOut"><p class="muted small">Loading…</p></div>`;
   const go = async () => {
     const out = $('#gxOut'); if (!out) return;
+    if (st.src === 'tradytics') return tyGexDraw(st, out);
     out.innerHTML = '<p class="muted small" id="gxProg">Loading the option chain…</p>';
     try {
       const R = await gexLoad(st.sym, +st.days, n => { const p = $('#gxProg'); if (p) p.textContent = `Loading the option chain… ${n.toLocaleString()} contracts`; });
@@ -172,7 +215,7 @@ async function mxGex(B) {
       if (!R.C.length) { out.innerHTML = '<div class="notice">No contracts came back. Check that your Massive plan includes options snapshots.</div>'; return; }
       const G = gexCompute(R.C, R.S);
       const oi = st.days === '45' ? gexOiStore(st.sym, R.C) : null;
-      LS.set('dmwp:gexsum', { at: R.at, sym: st.sym, net: G.net, flip: G.flip, S: G.S, cw: G.callWall && G.callWall.k, pw: G.putWall && G.putWall.k, days: st.days });
+      LS.set('dmwp:gexsum', { at: R.at, sym: st.sym, net: G.net, flip: G.flip, S: G.S, cw: G.callWall && G.callWall.k, pw: G.putWall && G.putWall.k, days: st.days, src: 'Massive' });
       const pos = G.net >= 0, dFlip = G.flip ? (G.flip / G.S - 1) * 100 : null;
       const oiRows = oi && oi.prev ? Object.keys({ ...oi.cur.p, ...oi.prev.p }).map(k => ({ k: +k, now: oi.cur.p[k] || 0, was: oi.prev.p[k] || 0 })).map(r => ({ ...r, ch: r.now - r.was })).filter(r => r.ch).sort((a, b) => Math.abs(b.ch) - Math.abs(a.ch)).slice(0, 12) : null;
       out.innerHTML = `<div class="grid g2"><div class="card"><h2>${esc(st.sym)} dealer gamma <span class="tiny muted">${new Date(R.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} · ${G.n.toLocaleString()} contracts</span></h2>
@@ -183,7 +226,7 @@ async function mxGex(B) {
             <div>Put/call open interest<b>${mxNum(G.pcOI)}</b></div><div>Expiring today (0DTE) share<b>${mxNum(G.zeroDte * 100, 0)}%</b></div>
             <div>Max pain, ${G.maxPain ? dshort(G.maxPain.exp) : ''}<b>${G.maxPain ? fmt.p(G.maxPain.k, 0) : '—'}</b></div></div>
           <p class="tiny muted">Above the flip, dealers hedge against the move (sell rallies, buy dips) and the market tends to grind. Below it they hedge with the move (sell into drops, buy into rips) — the setup for air pockets <i>and</i> squeezes. Large put open interest near spot can turn into a squeeze fuel once those puts are closed. Assumes customers are long puts and short calls (standard GEX convention); real dealer positioning differs.</p></div>
-        <div class="card"><h2>Gamma profile <span class="tiny muted">total dealer gamma if ${esc(st.sym)} moved</span></h2>${gexProfileSVG(G)}<p class="tiny muted">Gold = spot, purple = flip. Where the line crosses zero, hedging flips from dampening to amplifying.</p></div></div>
+        <div class="card"><h2>Gamma profile <span class="tiny muted">total dealer gamma if ${esc(st.sym)} moved</span></h2>${gexProfileSVG(G)}</div></div>
         <div class="grid g2"><div class="card"><h2>Net gamma by strike <span class="tiny muted">±4% of spot</span></h2>${gexBarsSVG(G)}<p class="tiny muted">Green = call-heavy strikes (dealers long gamma: price tends to stall/pin there). Red = put-heavy (dealers short gamma: moves accelerate through them).</p></div>
           <div class="card"><h2>Gamma by expiration</h2>${tbl(['*Expiration', 'Share of gamma', '$ per 1%'], G.exps.slice(0, 12).map(e => tr([dshort(e.d), `<b>${mxNum(e.share * 100, 0)}%</b>`, gexBn(e.v)])))}<p class="tiny muted">A big share in one expiration means the hedging support (or pressure) disappears after it — often why markets move freely the week after monthly expiration.</p></div></div>
         <div class="card"><h2>Biggest strikes</h2>${tbl(['Strike', 'Net gamma', 'Call gamma', 'Put gamma', 'Call OI', 'Put OI'], G.strikes.slice().sort((a, b) => Math.abs(b.net) - Math.abs(a.net)).slice(0, 20).map(s => tr([fmt.p(s.k, s.k % 1 ? 1 : 0), `<b class="${cls(s.net)}">${gexBn(s.net)}</b>`, gexBn(s.call), gexBn(-s.put), s.coi.toLocaleString(), s.poi.toLocaleString()])))}</div>
@@ -195,7 +238,9 @@ async function mxGex(B) {
       o.innerHTML = String(e.message).startsWith('AUTH') ? `<div class="notice warn">Massive refused the key: ${esc(e.message.slice(5))}. The chain snapshot needs Options Starter or higher; check the key in Settings.</div>` : `<div class="notice warn">Couldn't load the chain: ${esc(e.message)}.</div>`;
     }
   };
-  wireSeg('gxSym', k => { st.sym = k; LS.set('dmwp:gex', st); go(); });
+  wireSeg('gxSym', k => { st.sym = k; LS.set('dmwp:gex', st); const t = $('#gxTk'); if (t) t.value = ''; go(); });
+  wireSeg('gxSrc', k => { st.src = k; LS.set('dmwp:gex', st); mxGex(B); });
+  const tk = $('#gxTk'); if (tk) tk.onkeydown = ev => { if (ev.key !== 'Enter') return; const v = tk.value.trim().toUpperCase(); if (!/^[A-Z.^]{1,8}$/.test(v)) return; st.sym = v; LS.set('dmwp:gex', st); $$('#gxSym button').forEach(b => b.classList.toggle('on', b.dataset.k === v)); go(); };
   wireSeg('gxDays', k => { st.days = k; LS.set('dmwp:gex', st); go(); });
   $('#gxGo').onclick = go;
   go();
@@ -222,6 +267,41 @@ async function gexFlow(sym, box) {
       ${tbl(['Time', 'Expiration', 'Strike', '*Type', 'Contracts', 'Price', 'Premium', '*Flags'], day.slice().sort((a, b) => b.prem - a.prem).slice(0, 40).map(x => tr([new Date(x.sip_timestamp / 1e6).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }), dshort(x.o.exp), fmt.p(x.o.k, x.o.k % 1 ? 1 : 0), { l: 1, h: `<b class="${x.o.type === 'call' ? 'up' : 'down'}">${x.o.type}</b> <span class="tiny muted">${esc(x.root || x.o.root)}</span>` }, (x.size || 0).toLocaleString(), fmt.p(x.price), `<b>${mxUsd(x.prem)}</b>`, { l: 1, h: `<span class="tiny">${esc((x.flags || []).map(f => f === 'iso' ? 'sweep' : f === 'block_premium' ? '$100k+' : f === 'block_size' ? '1,000+ contracts' : f).join(' · '))}</span>` }])))}
       <p class="tiny muted">Largest trades by premium. A trade print doesn't say whether the buyer or seller started it, so read big put premium as "hedging activity", not necessarily bearish bets. Sweeps (orders split across exchanges for speed) signal urgency.</p>`;
   } catch (e) {
+    if (String(e.message).startsWith('AUTH') && typeof TY !== 'undefined' && TY.on()) return tyFlowBox(sym, box);
     box.innerHTML = String(e.message).startsWith('AUTH') ? '<p class="small muted">Unusual options trades need Massive\'s <b>Options Advanced</b> plan; your key doesn\'t include them. Everything else on this tab works on Options Starter.</p>' : `<p class="small muted">Couldn't load unusual trades: ${esc(e.message)}.</p>`;
+  }
+}
+
+/* Dealer gamma tab, Tradytics source: modeled dealer gamma (side inferred from 66 sessions of bought/sold flow) */
+async function tyGexDraw(st, out) {
+  out.innerHTML = '<p class="muted small">Loading dealer gamma from Tradytics…</p>';
+  const sym = st.sym;
+  try {
+    const { G, at, cached } = await tyGexLoad(sym, st.days);
+    if (!$('#gxOut') || st.sym !== sym) return;
+    if (!G.strikes.length) { out.innerHTML = `<div class="notice">Tradytics returned no strikes for ${esc(sym)}${st.days === '0' ? ' expiring today (try "1 week")' : ''}.</div>`; return; }
+    LS.set('dmwp:gexsum', { at, sym, net: G.net, flip: G.flip, S: G.S, cw: G.callWall && G.callWall.k, pw: G.putWall && G.putWall.k, days: st.days, src: 'Tradytics', date: G.date });
+    const pos = G.net >= 0, dFlip = G.flip && G.S ? (G.flip / G.S - 1) * 100 : null;
+    const today = new Date().toLocaleDateString('en-CA', { timeZone: 'America/New_York' });
+    const sess = G.date ? `session ${dshort(G.date)}` : '';
+    const wd = new Date().toLocaleDateString('en-US', { timeZone: 'America/New_York', weekday: 'short' }), stale = G.date && G.date < today && !['Sat', 'Sun'].includes(wd) && (typeof isHoliday !== 'function' || !isHoliday(today));
+    out.innerHTML = `<div class="grid g2"><div class="card"><h2>${esc(sym)} dealer gamma <span class="tiny muted">Tradytics · ${esc(sess)}${G.time ? ' · model run ' + esc(new Date(G.time).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })) : ''} · ${G.n.toLocaleString()} strikes</span></h2>
+        <div class="p ${pos ? 'up' : 'down'}" style="font-size:24px;font-weight:700">${pos ? 'Long gamma — moves dampened' : 'Short gamma — moves amplified'}</div>
+        <div class="kv" style="margin-top:8px"><div>Spot<b>${G.S ? fmt.p(G.S) : '—'}</b></div><div>Net gamma ($ per 1% move)<b class="${cls(G.net)}">${gexBn(G.net)}</b></div>
+          <div>Gamma flip level<b>${G.flip ? fmt.p(G.flip) + (isNum(dFlip) ? ` <span class="tiny ${cls(-dFlip)}">${mxPP(dFlip, 1)}</span>` : '') : 'outside ±5%'}</b></div>
+          ${G.nearFlip ? `<div>Flip, next 6 days only<b>${fmt.p(G.nearFlip)}</b></div>` : ''}
+          <div>Call wall (resistance)<b>${G.callWall ? fmt.p(G.callWall.k, 0) : '—'}</b></div><div>Put wall (support)<b>${G.putWall ? fmt.p(G.putWall.k, 0) : '—'}</b></div>
+          <div>Biggest + gamma strike<b>${G.majorPos ? fmt.p(G.majorPos.k, 0) : '—'}</b></div><div>Biggest − gamma strike<b>${G.majorNeg ? fmt.p(G.majorNeg.k, 0) : '—'}</b></div>
+          <div>Expiring today (0DTE) share<b>${mxNum(G.zeroDte * 100, 0)}%</b></div><div>Max pain<b>${G.maxPain ? fmt.p(G.maxPain.k, 0) : '—'}</b></div></div>
+        ${stale ? `<p class="tiny" style="color:#B7791F">Latest session Tradytics served is ${dshort(G.date)} — the free plan gives the previous session; Plus/Pro refresh every 5 minutes.</p>` : ''}
+        <p class="tiny muted">Above the flip, dealers hedge against the move (sell rallies, buy dips) and the market tends to grind. Below it they hedge with the move — the setup for air pockets <i>and</i> squeezes. Tradytics models dealer positions from trades tagged bought or sold over 66 sessions, rather than assuming customers are long puts and short calls (the Massive tab's convention), so the two sources can disagree. ${cached ? `Answer from ${new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} (kept 15 minutes). ` : ''}${esc(TY.useText())}.</p></div>
+      <div class="card"><h2>Gamma profile <span class="tiny muted">total dealer gamma if ${esc(sym)} moved ±5%</span></h2>${G.prof.length > 2 ? gexProfileSVG(G) : '<p class="small muted">No profile came back for this ticker.</p>'}</div></div>
+      <div class="grid g2"><div class="card"><h2>Net gamma by strike <span class="tiny muted">±4% of spot</span></h2>${G.S ? gexBarsSVG(G) : ''}<p class="tiny muted">Green = dealers long gamma at that strike (price tends to stall/pin there). Red = dealers short gamma (moves accelerate through them).</p></div>
+        <div class="card"><h2>Gamma by expiration</h2>${G.exps.length ? tbl(['*Expiration', 'Share of gamma', '$ per 1%'], G.exps.slice(0, 12).map(e => tr([dshort(e.d), `<b>${mxNum(e.share * 100, 0)}%</b>`, gexBn(e.v)]))) : '<p class="small muted">No expiry breakdown came back.</p>'}<p class="tiny muted">A big share in one expiration means the hedging support (or pressure) disappears after it.</p></div></div>
+      <div class="card"><h2>Biggest strikes</h2>${tbl(['Strike', 'Net gamma', 'Call gamma', 'Put gamma'], G.strikes.slice().sort((a, b) => Math.abs(b.net) - Math.abs(a.net)).slice(0, 20).map(s => tr([fmt.p(s.k, s.k % 1 ? 1 : 0), `<b class="${cls(s.net)}">${gexBn(s.net)}</b>`, gexBn(s.call), gexBn(s.put)])))}</div>
+      <div class="card"><h2>Options flow <span class="tiny muted">${esc(sym)}, $250k+ orders</span></h2><div id="gxFlow"></div></div>`;
+    if ($('#gxFlow')) tyFlowBox(sym === 'SPX' ? 'SPX' : sym, $('#gxFlow'));
+  } catch (e) {
+    const o = $('#gxOut'); if (o) o.innerHTML = `<div class="notice warn">${TY.errHTML(e)}</div>`;
   }
 }

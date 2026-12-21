@@ -134,7 +134,7 @@ def evaluate(rules, quotes, meta, ws, state, today):
 
 
 def notify(fired):
-    title = f"DMWP alerts — {len(fired)} triggered ({dt.date.today():%b %d})"
+    title = f"Research Terminal alerts — {len(fired)} triggered ({dt.date.today():%b %d})"
     body = "\n".join(f"• {m}" for _, m in fired)
     sent = []
     topic = os.environ.get("NTFY_TOPIC", "").strip()
@@ -147,7 +147,7 @@ def notify(fired):
     if os.environ.get("SMTP_HOST") and os.environ.get("ALERT_EMAIL"):
         try:
             msg = EmailMessage(); msg["Subject"] = title; msg["From"] = os.environ.get("SMTP_USER") or os.environ["ALERT_EMAIL"]; msg["To"] = os.environ["ALERT_EMAIL"]
-            msg.set_content(body + "\n\n— DMWP Research")
+            msg.set_content(body + "\n\n— Research Terminal")
             with smtplib.SMTP(os.environ["SMTP_HOST"], int(os.environ.get("SMTP_PORT") or 587), timeout=30) as sm:
                 sm.starttls()
                 if os.environ.get("SMTP_USER"):

@@ -37,7 +37,17 @@
     {"k": "house", "ep": "house-trades", "p": {"symbol": "{t}"}, "m": "list", "n": 30, "keep": ["transactionDate", "disclosureDate", "firstName", "lastName", "office", "district", "owner", "type", "amount", "assetType", "link"]},
     {"k": "news", "ep": "news/stock", "p": {"symbols": "{t}", "limit": 20}, "m": "list", "n": 20, "keep": ["publishedDate", "publisher", "site", "title", "url", "text"], "trunc": {"text": 300}},
     {"k": "press", "ep": "news/press-releases", "p": {"symbols": "{t}", "limit": 12}, "m": "list", "n": 12, "keep": ["publishedDate", "publisher", "site", "title", "url", "text"], "trunc": {"text": 300}},
-    {"k": "filings", "ep": "sec-filings-search/symbol", "p": {"symbol": "{t}", "from": "{d-365}", "to": "{d0}", "limit": 60}, "m": "list", "n": 60, "keep": ["filingDate", "acceptedDate", "formType", "link", "finalLink"]}
+    {"k": "filings", "ep": "sec-filings-search/symbol", "p": {"symbol": "{t}", "from": "{d-365}", "to": "{d0}", "limit": 60}, "m": "list", "n": 60, "keep": ["filingDate", "acceptedDate", "formType", "link", "finalLink"]},
+    {"k": "priceChg", "ep": "stock-price-change", "p": {"symbol": "{t}"}, "m": "one"},
+    {"k": "gradesHist", "ep": "grades-historical", "p": {"symbol": "{t}", "limit": 120}, "m": "list", "n": 120},
+    {"k": "ratingsHist", "ep": "ratings-historical", "p": {"symbol": "{t}", "limit": 30}, "m": "list", "n": 30},
+    {"k": "insStats", "ep": "insider-trading/statistics", "p": {"symbol": "{t}"}, "m": "list", "n": 12},
+    {"k": "stakes", "ep": "acquisition-of-beneficial-ownership", "p": {"symbol": "{t}"}, "m": "list", "n": 25, "sort": "filingDate", "keep": ["filingDate", "nameOfReportingPerson", "typeOfReportingPerson", "percentOfClass", "amountBeneficiallyOwned", "url"]},
+    {"k": "kmA", "ep": "key-metrics", "p": {"symbol": "{t}", "limit": 10}, "m": "list", "n": 10},
+    {"k": "evA", "ep": "enterprise-values", "p": {"symbol": "{t}", "limit": 10}, "m": "list", "n": 10},
+    {"k": "ownerEarn", "ep": "owner-earnings", "p": {"symbol": "{t}", "limit": 8}, "m": "list", "n": 8},
+    {"k": "employees", "ep": "historical-employee-count", "p": {"symbol": "{t}"}, "m": "list", "n": 12, "sort": "periodOfReport", "keep": ["periodOfReport", "employeeCount", "formType"]},
+    {"k": "esg", "ep": "esg-ratings", "p": {"symbol": "{t}"}, "m": "list", "n": 3, "sort": "fiscalYear", "keep": ["fiscalYear", "ESGRiskRating", "industryRank", "industry"]}
   ],
   "fund": [
     {"k": "profile", "ep": "profile", "p": {"symbol": "{t}"}, "m": "one", "trunc": {"description": 1200}},

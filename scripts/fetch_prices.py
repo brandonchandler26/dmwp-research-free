@@ -14,7 +14,7 @@ import datetime as dt
 
 import requests
 
-from common import DATA, universe, save_json, load_json, safe_name, update_status, guard_series
+from common import DATA, universe, save_json, load_json, safe_name, update_status, guard_series, now_iso, repair_adjusted, dists_for, market_returns, fix_duplicate_payouts, rebuild_from_payouts, duplicate_payouts, unadjusted_split_divs, fix_bad_bars, feed_dists, market_full, ttm_dividends, drop_weekend_bars, clean_actions, apply_missing_payouts, trim_broken_start
 import fmp
 
 START = "1980-01-01"   # FMP returns each fund from its first trading day; earlier windows come back empty
@@ -92,6 +92,82 @@ def actions_for(t):
         out["divs"] = [[i.strftime("%Y-%m-%d"), round(float(v), 6)] for i, v in a["Dividends"].items() if v and float(v) > 0]
     return out
 
+
+
+def correct_duplicates(a, s):
+    """Dividend rows the feed recorded twice (see common.duplicate_payouts): the amount is set to the fund's steady
+    payout, and the feed's amount is kept in a 7th column so the change is visible. Rows: [ex, adj, pay, rec, decl, paid]."""
+    if not a or not s or not a.get("divs"):
+        return a
+    unadj = unadjusted_split_divs(a, s)
+    if unadj:      # restate pre-split payouts the feed left unadjusted (Dec 2026 audit H11)
+        rows = []
+        for x in a["divs"]:
+            if x and x[0] in unadj:
+                v, F = unadj[x[0]]
+                x = list(x) + [None] * (6 - len(x))
+                paid = v if x[5] and abs(x[5] / (v * F) - 1) < 0.05 else x[5]   # the feed's as-paid figure was scaled up by the split too
+                x = [x[0], round(v / F, 6), x[2], x[3], x[4], paid, {"feed": v, "feedPaid": x[5], "note": f"restated for the later {F:g}-for-1 split"}] + list(x[7:])
+            rows.append(x)
+        print(f"  split-adjusted {len(unadj)} dividends for {a.get('t')}")
+        a = {**a, "divs": rows}
+    dup = duplicate_payouts([(x[0], x[1]) for x in a["divs"] if x and x[0] and x[1]], s)
+    if not dup:
+        return a
+    rows = []
+    for x in a["divs"]:
+        if x and x[0] in dup:
+            v, med = dup[x[0]]
+            x = list(x) + [None] * (6 - len(x))
+            k = v / med
+            x = [x[0], round(med, 6), x[2], x[3], x[4], round((x[5] or v) / k, 6), {"feed": v, "note": "recorded twice by the feed"}]
+            print(f"  dividend fix {a.get('t')}: {x[0]} {v} -> {med}")
+        rows.append(x)
+    return {**a, "divs": rows}
+
+
+def correct_series(t, keep, mkt, fetch_actions=None):
+    """All corrections to one ticker's adjusted closes before it is saved. Returns (series, notes).
+    - Tiingo series: distributions are refreshed first, then total return is rebuilt from the NAVs and the recorded
+      payouts (Tiingo's adjusted NAVs skipped or misplaced mutual fund distributions; Dec 2026 audit C3).
+    - every series: a payout the feed recorded twice is counted once (ESIIX Jan 2024; C4), then vendor steps the
+      records and the price don't support are moved to the day the price fell, or removed (C2)."""
+    fetch_actions = fetch_actions or actions_for
+    keep = drop_weekend_bars(keep)   # one bar per trading day (FMP futures / FX add Sunday bars; audit M6)
+    fx = []
+    keep, tn = trim_broken_start(keep, mkt, (load_json(DATA / "actions" / f"{safe_name(t)}.json", None) or {}).get("splits", []))
+    if tn:
+        fx.append(tn)
+    try:
+        acts = None
+        if keep.get("src") == "Tiingo":
+            try:
+                acts = fetch_actions(t)
+                if acts is not None and acts.get("divs"):
+                    acts = correct_duplicates(clean_actions(acts), keep)
+                    save_json(DATA / "actions" / f"{safe_name(t)}.json", acts)
+            except Exception as e:  # noqa
+                print(f"  actions fail {t}: {e}")
+        keep, fxb = fix_bad_bars(keep, mkt, ticker=t)            # Dec 2026 audit H4: reverting excursions, unadjusted splits
+        dists = dists_for(t, acts if acts and acts.get("divs") else None)
+        keep, fx, dup = fix_duplicate_payouts(keep, feed_dists(t, acts if acts and acts.get("divs") else None))
+        fx = ([tn] if tn else []) + fxb + fx
+        dists = [(d, dup.get(d, v)) for d, v in dists]
+        if keep.get("src") == "Tiingo" and dists:
+            keep = rebuild_from_payouts(keep, dists, mkt)
+            fx = fx + [f"total return rebuilt from NAV + {len(dists)} recorded distributions (Tiingo adjusted NAV not used)"]
+        else:
+            fixed, fx2 = repair_adjusted(keep, dists, mkt)
+            if fx2:
+                keep = fixed; fx = fx + fx2
+        if keep.get("src") != "Tiingo" and dists:
+            keep, fx3 = apply_missing_payouts(keep, dists, mkt)
+            fx = fx + fx3
+        if fx:
+            print(f"  adj fix {t}: {fx}")
+    except Exception as e:  # noqa
+        print(f"  adj check fail {t}: {e}")
+    return keep, fx
 
 def agrees(new, old, tol=0.005, levels=True):
     """New provider's closes must match what's on file (median gap over the last 60 shared days under 0.5%)
@@ -364,6 +440,23 @@ def main():
     bulk = bulk_fill([t for t in tickers if t not in got], got) if fmp.on() and any(t not in got for t in tickers) else []
     missing = [t for t in tickers if t not in got]
     guarded = []
+    adjfix = {}
+    # Dec 2026 audit H2: dividends are refreshed BEFORE the price corrections, so a payout announced today supports
+    # today's adjusted-close step instead of the repair seeing yesterday's records and removing a real payout.
+    # splits + dividends (for as-traded historical prices and date-of-death valuations)
+    t0, n_act = time.time(), 0
+    for t in sorted(got):
+        if time.time() - t0 > 240:
+            print("  actions: time budget reached; the rest refresh next run"); break
+        try:
+            a = actions_for(t)
+            if a is not None:
+                a = correct_duplicates(clean_actions(a), got.get(t))
+                save_json(DATA / "actions" / f"{safe_name(t)}.json", a); n_act += 1
+        except Exception as e:  # noqa
+            print(f"  actions fail {t}: {e}")
+    print(f"actions saved for {n_act} tickers")
+    MKT = market_full(got.get("SPY") or load_json(DATA / "prices" / "SPY.json", None), got.get("^GSPC"))
     for t in list(got):
         f = DATA / "prices" / f"{safe_name(t)}.json"
         raw = load_json(f, None)
@@ -374,10 +467,21 @@ def main():
             guarded.append(f"{t}: {note}")
         if keep is None:
             got.pop(t); missing.append(t); continue
+        keep, fx = correct_series(t, keep, MKT)
+        adjfix[t] = fx
         got[t] = keep
         if keep is not old or old is not raw:
-            save_json(f, {"t": t, **{k: v for k, v in keep.items() if k != "t"}})
+            save_json(f, {"t": t, **{k: v for k, v in keep.items() if k not in ("t", "at")}, "at": now_iso()})
 
+    # corrections log, read by the report disclosures: each ticker processed this run gets exactly today's corrections
+    # (a correction that no longer applies, e.g. a step that was removed and is now moved to its real date, drops out)
+    prev = load_json(DATA / "status" / "adjfix.json", {}) or {}
+    for t, fx in adjfix.items():
+        if fx:
+            prev[t] = fx
+        else:
+            prev.pop(t, None)
+    save_json(DATA / "status" / "adjfix.json", prev)
     # Metadata: refresh fully on Mondays or when missing; otherwise keep
     meta = load_json(DATA / "meta.json", {}) or {}
     full = dt.date.today().weekday() == 0 or "--full-meta" in sys.argv
@@ -411,30 +515,18 @@ def main():
     prev = set((load_json(DATA / "universe.json", {}) or {}).get("tickers", []))
     kept = {t for t in prev if (DATA / "prices" / f"{safe_name(t)}.json").exists()}
     save_json(DATA / "universe.json", {"tickers": sorted(set(got) | kept), "missing": missing})
-    # splits + dividends (for as-traded historical prices and date-of-death valuations)
-    t0, n_act = time.time(), 0
-    for t in sorted(got):
-        if time.time() - t0 > 240:
-            print("  actions: time budget reached; the rest refresh next run"); break
-        try:
-            a = actions_for(t)
-            if a is not None:
-                save_json(DATA / "actions" / f"{safe_name(t)}.json", a); n_act += 1
-        except Exception as e:  # noqa
-            print(f"  actions fail {t}: {e}")
-    print(f"actions saved for {n_act} tickers")
     # trailing-12-month distribution yield from FMP's dividend history (replaces Yahoo's 'yield' where we have it)
-    cut = (dt.date.today() - dt.timedelta(days=365)).isoformat()
     ny = 0
     for t in got:
         a = load_json(DATA / "actions" / f"{safe_name(t)}.json", None)
-        if not a or a.get("src") != "FMP" or not got[t]["c"]:
+        # without an FMP key (free edition) Yahoo's dividend records get the same calculation
+        if not a or (a.get("src") != "FMP" and (fmp.on() or not a.get("divs"))) or not got[t]["c"]:
             continue
-        tot = sum(d[1] for d in a.get("divs", []) if d[0] > cut)
+        tot = ttm_dividends(a.get("divs", []), got[t]["d"][-1])   # ex-dates up to the last price, once per payment
         m = meta.setdefault(t, {})
         if m.get("type") in ("ETF", "MUTUALFUND", "EQUITY"):
             m["yield"] = round(tot / got[t]["c"][-1], 5) if tot else 0
-            m["yieldSrc"] = "TTM distributions / price (FMP)"; ny += 1
+            m["yieldSrc"] = f"TTM distributions / price ({a.get('src') or 'Yahoo'})"; ny += 1
     if ny:
         save_json(DATA / "meta.json", meta)
     print(f"TTM yields computed for {ny} tickers")

@@ -2,20 +2,45 @@
    Each person runs their own copy: their own private GitHub repo, their own free API keys (stored as that repo's
    secrets), their own data robot. This page walks through it and checks each step live. */
 const FREE_TEMPLATE = 'brandonchandler26/dmwp-research-free';
+/* What each figure is built from in the free edition (methodOf in method.js). Entries not listed here either have no feed
+   named, or need FMP and say so. */
+const METHOD_FREE = {
+  'price.last': { src: 'Finnhub (live, with your key) · official close from the daily bars after the session', how: 'During the regular session (9:30–4:00 ET): Finnhub\'s latest trade for stocks and ETFs, or the robot\'s hourly Yahoo Finance quote. After the close: the closing price in the daily file, so it matches the chart.', inputs: 'Finnhub quote; Tiingo / Yahoo Finance daily bars' },
+  'price.ext': { src: 'Yahoo Finance (robot, hourly in market hours)', how: 'Latest extended-hours price the robot saved. A trade older than the latest close is never shown. Change = extended price − regular-session price.', inputs: 'Yahoo Finance' },
+  'price.series': { src: 'Tiingo (your key; up to 40 tickers a run, mutual funds first) · Yahoo Finance for the rest, indexes and futures', how: 'Split-adjusted daily open/high/low/close/volume, plus a total-return close with every distribution reinvested on its ex-date. For Tiingo tickers the total return is rebuilt from the closing price or NAV and the distributions Yahoo Finance records. Every series is then checked: bad bars, payouts recorded twice, on the wrong day or missing, and splits not restated are corrected, and the correction is listed in the report disclosures.', inputs: 'Tiingo; Yahoo Finance' },
+  'ret.period': { src: 'Calculated', how: 'Return = latest price ÷ the close on or before the same calendar date back − 1 (1Y on Dec 1 starts from the Dec 1 close a year earlier, or the last close before it). Total return uses the total-return close; price return uses the plain close.', inputs: 'Daily closes (Tiingo / Yahoo Finance)', note: 'Same convention as Koyfin and Morningstar. Platforms that count trading days (252 per year) can differ by a day\'s move.' },
+  'hi52.intra': { src: 'Calculated from daily bars', inputs: 'Daily high/low (Tiingo / Yahoo Finance)' },
+  'avgvol': { inputs: 'Daily volume (Tiingo / Yahoo Finance)' },
+  'sharpe': { inputs: 'Total-return closes; ^IRX (Yahoo Finance)' },
+  'beta': { inputs: 'Total-return closes' },
+  'fund.facts': { src: 'Yahoo Finance', how: 'As Yahoo Finance reports them; refreshed every Monday.', inputs: 'Yahoo Finance' },
+  'fund.pe': { src: 'Yahoo Finance', how: 'The fund\'s average price ratios as Yahoo Finance reports them.', inputs: 'Yahoo Finance' },
+  'fund.mix': { src: 'Yahoo Finance', how: 'Stock, bond and cash mix as Yahoo Finance reports it.', inputs: 'Yahoo Finance' },
+  'mkt.sectors': { src: 'Calculated from SPDR sector ETFs', how: 'Every period, including 1D, is the return of the sector\'s SPDR ETF (XLK, XLU…).', inputs: 'Yahoo Finance; Tiingo' },
+  'mkt.tiles': { src: 'Finnhub live quote (stocks and ETFs) or the robot\'s hourly quote; line from 5-minute bars', how: '% = latest price ÷ prior close − 1. The line is the session\'s 5-minute closes with a dotted line at the prior close.', inputs: 'Finnhub; Yahoo Finance' },
+};
+const freeSourceRows = () => [['Daily prices, NAVs', 'Tiingo (up to 40 tickers a run, mutual funds first) · Yahoo Finance for the rest, indexes, futures'], ['Dividends, capital gains, splits', 'Yahoo Finance · iShares table for short/long-term split'],
+  ['Intraday 5-min bars, futures board, pre/after-market', 'Yahoo Finance, hourly in market hours'], ['Real-time quotes, search', 'Finnhub (your key, live in this browser)'], ['Fund facts, category, asset mix, bond quality', 'Yahoo Finance'],
+  ['Fund holdings', 'State Street, Invesco, Vanguard files · Yahoo Finance top 10 for other funds'], ['Treasury yields (back to 1962), economy', 'FRED (public)'], ['Fed decisions', 'Federal Reserve history, then FRED target range'],
+  ['Company research, screener, calendars, smart money, filings', 'Need your own FMP key']].map(([a, b]) => `<tr><td class="txt l">${esc(a)}</td><td class="txt l">${esc(b)}</td></tr>`).join('');
 async function vSetup() {
   const g = WS.settings.gh || {};
   main().innerHTML = `<h1>Setup &amp; keys</h1>
     <div id="suStatus" class="notice" style="margin-bottom:12px">Checking your setup…</div>
+    <div id="suRobot"></div>
     <div class="row" style="gap:8px;margin-bottom:12px"><button class="btn pri" id="suKeys">Change keys / re-run setup</button>${g.owner && g.repo ? `<a class="btn" href="https://github.com/${esc(g.owner)}/${esc(g.repo)}/actions" target="_blank" rel="noopener">Your robot on GitHub ↗</a>` : ''}</div>
     <div class="card wrapt"><h2>What this edition includes</h2>${tbl(['*Feature', '*Free source', '*Status'], [
       ['Prices, charts, total returns, calendar-year returns, risk stats', 'Tiingo (your key), Yahoo backup', 'Full, end of day'], ['Real-time quotes, search', 'Finnhub (your key)', 'Stocks & ETFs'],
       ['Models, composites, back-tests, benchmarks, model watchlists', 'Computed from prices', 'Full'], ['Watchlists, alerts, fund comparison', 'Computed', 'Full'],
-      ['Economy (GDP, jobs, inflation, rates, credit spreads)', 'FRED (public)', 'Full'], ['Treasury yield curve, implied yields', 'FRED / Treasury (public)', 'Full'],
+      ['Compare models: what-if, overlap, risk score, factors, stress tests, cheaper mix, reports', 'Computed from prices and holdings', 'Full (look-through needs full holdings files)'],
+      ['Version history, efficient frontier, custom assets, date-of-death valuation', 'Computed', 'Full'],
+      ['Economy (GDP, jobs, inflation, rates, credit spreads)', 'FRED (public)', 'Full'], ['Treasury yield curve, yields by maturity back to 1962, Fed decisions', 'FRED / Federal Reserve (public)', 'Full'],
       ['Markets: world indexes, futures, FX, crypto, sectors', 'Yahoo Finance', 'Full, end of day'],
       ['Market mechanics: VIX curve, vol-control, CTA levels, breadth & drill-downs, put/call, COT, calendar flows, gaps', 'Yahoo, Cboe, CFTC (public), Finnhub', 'Full'],
       ['ETF holdings & daily changes', 'Issuer files where published', 'Partial'], ['Bonds & CDs by CUSIP', 'TreasuryDirect, OpenFIGI', 'Full'],
-      ['Company research, screener, Congress/13F/insiders, transcripts', '—', 'Add an FMP key in Settings to unlock'], ['Dealer gamma (options)', 'Massive (your key)', 'Optional']].map(r => tr(r.map((c, i) => i ? { l: 1, h: esc(c) } : esc(c)))))}</div>`;
+      ['Company research, screeners, calendars, Congress/13F/insiders, filings', '—', 'Add an FMP key in Settings to unlock'], ['Ask about this page, Ask Jeeves', 'Your own AI key (OpenRouter has free models)', 'On-screen data; company data needs an FMP key'], ['Dealer gamma & options flow', 'Tradytics (free key) or Massive (your key)', 'Optional']].map(r => tr(r.map((c, i) => i ? { l: 1, h: esc(c) } : esc(c)))))}</div>`;
   $('#suKeys').onclick = () => freeGate();
+  ROBOT.card();
   // live checks
   const st = $('#suStatus'), out = [];
   const ok = (b, msg) => out.push(`<div>${b ? '<span class="up">✓</span>' : '<span class="down">✕</span>'} ${msg}</div>`);
@@ -33,6 +58,50 @@ async function vSetup() {
   ok(!!WS.settings.finnhub, WS.settings.finnhub ? 'Live quotes on in this browser' : 'Live quotes off in this browser (step 7)');
   st.innerHTML = out.join('');
 }
+
+/* ===== Robot updates =====
+   The app page updates itself, but each person's data robot is the copy of scripts/ and the workflows made when they
+   created their repo. The template publishes its robot files as robot.json {v, files:{path: text}, universe}; when a
+   copy's config/robot_version.json is older, Setup & keys (and a bar in the app) offers an update. Nothing is changed until
+   they press the button; then one commit goes to their own repo with their own token. Models, watchlists, data and
+   tickers they added are never touched. */
+const ROBOT = {
+  async latest() { const r = await fetch('robot-version.json?t=' + Date.now(), { cache: 'no-store' }); return r.ok ? r.json() : null; },
+  async mine() { const r = await ghApi('/contents/config/robot_version.json'); if (r.ok) return JSON.parse(atob(r.j.content.replace(/\s/g, ''))); if (r.status === 404) return { v: null }; throw new Error('GitHub answered ' + r.status); },
+  async stale() { if (EDITION !== 'free' || !freeConfigured()) return null; const [a, b] = await Promise.all([ROBOT.latest(), ROBOT.mine()]); return a && a.v && a.v !== b.v ? a : null; },
+  async update() {
+    const b = await (await fetch('robot.json?t=' + Date.now(), { cache: 'no-store' })).json(), br = WS.settings.gh.branch || 'main';
+    const files = { ...b.files };
+    // add ticker groups the copy doesn't have yet; everything already in its universe.json stays as it is
+    const u = await ghApi('/contents/config/universe.json?ref=' + br);
+    if (u.ok) { const cur = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(u.j.content.replace(/\s/g, '')), c => c.charCodeAt(0)))); const add = Object.keys(b.universe).filter(k => !(k in cur)); if (add.length) { add.forEach(k => { cur[k] = b.universe[k]; }); files['config/universe.json'] = JSON.stringify(cur, null, 2) + '\n'; } }
+    files['config/robot_version.json'] = JSON.stringify({ v: b.v }) + '\n';
+    const need = (r, what) => { if (r.ok) return r.j; const e = new Error(r.status === 403 || r.status === 404 ? `your token can't ${what}. On GitHub → Settings → Developer settings → Fine-grained tokens, open this token and set Contents and Workflows to "Read and write", then try again.` : `GitHub couldn't ${what} (${r.status})`); e.status = r.status; throw e; };
+    for (let i = 0; ; i++) {   // the robot may commit data at the same moment: start again from its newest commit
+      const ref = need(await ghApi('/git/ref/heads/' + br), 'read your copy'), base = need(await ghApi('/git/commits/' + ref.object.sha), 'read your copy');
+      const tree = need(await ghApi('/git/trees', { method: 'POST', body: JSON.stringify({ base_tree: base.tree.sha, tree: Object.entries(files).map(([path, content]) => ({ path, mode: '100644', type: 'blob', content })) }) }), 'write the new robot files');
+      const c = need(await ghApi('/git/commits', { method: 'POST', body: JSON.stringify({ message: 'Update the data robot to ' + b.v, tree: tree.sha, parents: [ref.object.sha] }) }), 'save the update');
+      const r = await ghApi('/git/refs/heads/' + br, { method: 'PATCH', body: JSON.stringify({ sha: c.sha, force: false }) });
+      if (r.ok) return b.v;
+      if (r.status !== 422 || i >= 3) need(r, 'save the update');
+      await new Promise(x => setTimeout(x, 1500 * (i + 1)));
+    }
+  },
+  async card() {
+    const el = $('#suRobot'); if (!el) return;
+    let s = null; try { s = await ROBOT.stale(); } catch (e) { return; }
+    if (!s || !$('#suRobot')) return;
+    el.innerHTML = `<div class="notice warn" style="margin-bottom:12px"><b>Your data robot is out of date.</b> <span class="small">A newer version has data fixes and feeds that this app expects. Updating replaces the robot's own files in your GitHub copy (scripts and schedules) in one commit. Your models, watchlists, keys, data and added tickers stay as they are.</span><div class="row" style="margin-top:8px"><button class="btn pri" id="suRoGo">Update my robot</button></div><div class="small" id="suRoMsg" style="margin-top:6px"></div></div>`;
+    $('#suRoGo').onclick = async () => {
+      const m = $('#suRoMsg'); $('#suRoGo').disabled = true; m.textContent = 'Updating…';
+      try { await ROBOT.update(); m.innerHTML = '<span class="up">✓</span> Updated. Starting a full data run…'; const r = await ghApi('/actions/workflows/daily.yml/dispatches', { method: 'POST', body: JSON.stringify({ ref: WS.settings.gh.branch || 'main' }) }); m.innerHTML = r.ok ? '<span class="up">✓</span> Updated. New data arrives in about 10–20 minutes.' : '<span class="up">✓</span> Updated. The next scheduled run uses it.'; }
+      catch (e) { m.innerHTML = '<span class="down">✕</span> ' + esc(e.message); $('#suRoGo').disabled = false; }
+    };
+  },
+  async bar() {   // one line at the top of the app, once a day at most
+    try { if (LS.get('dmwp:robotbar', '') === ymd(new Date()) || !(await ROBOT.stale())) return; LS.set('dmwp:robotbar', ymd(new Date())); toast('Your data robot has an update — open Setup & keys to install it.', 9000); } catch (e) { }
+  },
+};
 
 /* ===== Free edition gate: nothing (and no sample data) is shown until the user's own keys are in place =====
    The app saves the keys as encrypted GitHub Actions secrets in the user's own private copy (SEAL), starts their
@@ -69,7 +138,7 @@ function freeGate(mode) {
     ${sec(2, 'Make your private copy', `<p class="small">Signed in to GitHub, tap the button. Name it <code>${GATE_REPO_DEFAULT}</code>, choose <b>Private</b>, then <b>Create repository</b>.</p>${btn(`https://github.com/${FREE_TEMPLATE}/generate`, 'Create my copy')}`)}
     ${sec(3, 'Create an access token for this app', `<p class="small">${btn('https://github.com/settings/personal-access-tokens/new', 'Create token')} then set:</p>
       <ul class="small" style="margin:6px 0"><li>Token name: <i>Research Terminal</i> · Expiration: <b>1 year</b></li><li>Repository access: <b>Only select repositories</b> → your <code>${GATE_REPO_DEFAULT}</code> copy</li>
-      <li>Repository permissions → set to <b>Read and write</b>: <b>Actions</b>, <b>Contents</b>, <b>Secrets</b></li><li><b>Generate token</b> and copy it (starts with <code>github_pat_</code>)</li></ul>`)}
+      <li>Repository permissions → set to <b>Read and write</b>: <b>Actions</b>, <b>Contents</b>, <b>Secrets</b>, <b>Workflows</b></li><li><b>Generate token</b> and copy it (starts with <code>github_pat_</code>)</li></ul>`)}
     ${sec(4, 'Paste your keys here', `<div class="grid g2"><label class="small">GitHub username<input class="in" id="gtOwner" value="${esc(g.owner || '')}" autocapitalize="off" autocorrect="off" spellcheck="false" style="width:100%"></label>
         <label class="small">Repository name<input class="in" id="gtRepo" value="${esc(g.repo || GATE_REPO_DEFAULT)}" autocapitalize="off" autocorrect="off" spellcheck="false" style="width:100%"></label></div>
       <label class="small" style="display:block;margin-top:8px">GitHub token (step 3)<input class="in" id="gtTok" type="password" value="${esc(g.token || '')}" placeholder="github_pat_…" autocapitalize="off" autocorrect="off" spellcheck="false" style="width:100%"></label>

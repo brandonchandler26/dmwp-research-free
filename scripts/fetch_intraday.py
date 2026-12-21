@@ -10,7 +10,7 @@ import time
 
 import requests
 
-from common import DATA, universe, save_json, safe_name, update_status, now_iso, load_json
+from common import DATA, universe, save_json, safe_name, update_status, now_iso, load_json, is_free
 import fmp
 
 FINNHUB = os.environ.get("FINNHUB_API_KEY", "").strip()
@@ -63,15 +63,26 @@ def fmp_quotes(tickers, quotes):
         except Exception as e:  # noqa
             print(f"  fmp batch-quote fail: {e}")
     now = dt.datetime.now(ZoneInfo("America/New_York")); hm = now.hour * 100 + now.minute
-    kind = "pre" if 400 <= hm < 930 else "post" if 1600 <= hm < 2000 else None
+    wd = now.isoweekday()
+    # 23/5 overnight session (Nasdaq / NYSE Arca from Dec 6, 2026): Sun–Thu 9 pm to 4 am ET
+    night = (hm >= 2100 and wd in (7, 1, 2, 3, 4)) or (hm < 400 and wd <= 5)
+    kind = "night" if night else "pre" if 400 <= hm < 930 and wd <= 5 else "post" if 1600 <= hm < 2000 and wd <= 5 else None
     ne = 0
-    if kind and now.isoweekday() <= 5:
+    if kind:
         meta = load_json(DATA / "meta.json", {}) or {}
         want = [t for t in syms if not t.startswith("^") and meta.get(t, {}).get("type") not in ("MUTUALFUND", "FUTURE") and t in quotes]
-        for t, a in fmp.pmap(lambda t: fmp.one("aftermarket-trade", symbol=t), want).items():
-            if a and a.get("price"):
+        got = {}
+        for i in range(0, len(want), 100):   # batch-aftermarket-trade: 100 symbols per call instead of one call each
+            try:
+                for a in fmp.get("batch-aftermarket-trade", symbols=",".join(want[i:i + 100])) or []:
+                    if a.get("symbol"):
+                        got[a["symbol"]] = a
+            except Exception as e:  # noqa
+                print(f"  batch-aftermarket-trade fail: {e}")
+        for t, a in got.items():
+            if t in quotes and a and a.get("price"):
                 ts = int(a["timestamp"] / 1000) if a.get("timestamp", 0) > 1e11 else a.get("timestamp")
-                quotes[t]["ext"] = {"kind": kind, "p": a["price"], "ts": ts, "base": quotes[t]["p"] if kind == "post" else quotes[t].get("pc")}
+                quotes[t]["ext"] = {"kind": kind, "p": a["price"], "ts": ts, "base": quotes[t].get("pc") if kind == "pre" else quotes[t]["p"]}
                 ne += 1
     print(f"FMP quotes: {n}, extended-hours: {ne}")
     return n
@@ -125,8 +136,29 @@ def yahoo_bars(chunk, quotes):
     return n
 
 
+def fix_flat_futures(quotes, overnight=None):
+    """Over a weekend FMP's futures quote can carry no volume and a previous close overwritten by the last price (ES 7,372
+    = 0.00% after a +1.4% day). fetch_overnight rebuilds the prior settle from FMP's bars into data/overnight.json; use it
+    here too, so the Markets tiles and the intraday alerts show the same change with or without an FMP key in the browser
+    (audit Dec 20, 2026: only the browser's live-FMP path applied it)."""
+    ov = overnight if overnight is not None else (load_json(DATA / "overnight.json", {}) or {})
+    rows = {r.get("t"): r for r in ov.get("fut", []) if r.get("t")}
+    n = 0
+    for t, q in quotes.items():
+        r = rows.get(t)
+        if not r or not (t.endswith("=F") or t.endswith(".NYB")) or not isinstance(q, dict):
+            continue
+        if not q.get("v") and q.get("h") == q.get("l") and q.get("p") == q.get("pc") and r.get("pc"):
+            q["pc"] = r["pc"]; q["src"] = "FMP (last trade; prior settle from bars)"; n += 1
+            if r.get("pNote") and r.get("p") and (r.get("ts") or 0) > (q.get("ts") or 0):
+                q["p"] = r["p"]; q["ts"] = r["ts"]; q["src"] = "FMP (latest 15-min bar; prior settle from bars)"
+    return n
+
+
 def main():
-    tickers = [t for t in universe()]
+    # free edition: the optimizer's low-cost and factor funds need daily prices only; hourly quotes for all of them would use
+    # up GitHub's free minutes (Finnhub's free plan answers one ticker a second)
+    tickers = universe(skip=("factors", "lowcost") if is_free() else ())
     quotes = {}
     done = set()
     if fmp.on():
@@ -155,6 +187,7 @@ def main():
         if FINNHUB:
             finnhub_quotes(tickers, quotes)
         extended(tickers, quotes)
+    fix_flat_futures(quotes)
     save_json(DATA / "quotes.json", {"at": now_iso(), "q": quotes})
     update_status("intraday", {"ok": len(quotes), "fmpBars": len(done), "yahooBars": len([t for t in rest if t in quotes])})
     print(f"Intraday saved for {len(quotes)} tickers")

@@ -10,15 +10,24 @@ import os
 import urllib.request
 from zoneinfo import ZoneInfo
 
-from common import DATA, load_json, save_json, safe_name, check_series, now_iso
+import vault
+from common import DATA, load_json, save_json, safe_name, check_series, now_iso, is_free
 
 ET = ZoneInfo("America/New_York")
 # NYSE full-day closures (update each December)
 HOLIDAYS = {"2026-01-01", "2026-01-19", "2026-02-16", "2026-04-03", "2026-05-25", "2026-06-19", "2026-07-03",
             "2026-09-07", "2026-11-26", "2026-12-25", "2027-01-01", "2027-01-18", "2027-02-15", "2027-03-26",
             "2027-05-31", "2027-06-18", "2027-07-05", "2027-09-06", "2027-11-25", "2027-12-24"}
+# The free edition's robot runs hourly in U.S. trading hours only (GitHub's free minutes), so quotes, futures and
+# Hyperliquid are checked only then, and against a longer limit.
+FREE = is_free()
+FAST_H = 3.0 if FREE else 1.0
 REPO = os.environ.get("GITHUB_REPOSITORY")
 TOKEN = os.environ.get("GITHUB_TOKEN")
+
+
+def _hrs():
+    return "an hour" if FAST_H == 1 else f"{FAST_H:g} hours"
 
 
 def age_h(iso):
@@ -83,23 +92,26 @@ def main():
     # 2. holdings
     hl = (load_json(DATA / "status" / "holdings.json", {}) or {}).get("log", [])
     failed = [x["t"] for x in hl if not x.get("ok")]
+    if FREE:      # bond and cash funds list no holdings on Yahoo; only a fund that has a holdings file and lost it counts
+        failed = [t for t in failed if (DATA / "holdings" / safe_name(t) / "latest.json").exists()]
     if failed:
         problems.append(f"Holdings not refreshed: {', '.join(failed)}")
 
     # 3. intraday / overnight / hyperliquid freshness
-    if futures_open(now):
+    trading = now.isoweekday() <= 5 and 12 <= now.hour < 16 and now.date().isoformat() not in HOLIDAYS
+    if futures_open(now) and (trading or not FREE):
         o = load_json(DATA / "overnight.json", {}) or {}
-        if age_h(o.get("at")) > 1.0:
-            problems.append("Futures board is more than an hour old")
+        if age_h(o.get("at")) > FAST_H:
+            problems.append(f"Futures board is more than {_hrs()} old")
             rerun.add("intraday.yml")
     hyp = load_json(DATA / "hyperliquid.json", {}) or {}
-    if age_h(hyp.get("at")) > 1.0:
-        problems.append("Hyperliquid snapshot is more than an hour old")
+    if age_h(hyp.get("at")) > FAST_H and (trading or not FREE):
+        problems.append(f"Hyperliquid snapshot is more than {_hrs()} old")
         rerun.add("intraday.yml")
     if now.isoweekday() <= 5 and 10 <= now.hour < 16:
         q = load_json(DATA / "quotes.json", {}) or {}
-        if age_h(q.get("at")) > 1.0:
-            problems.append("Intraday quotes are more than an hour old")
+        if age_h(q.get("at")) > FAST_H and (trading or not FREE):
+            problems.append(f"Intraday quotes are more than {_hrs()} old")
             rerun.add("intraday.yml")
 
     # 4. FMP datasets (only once the FMP robot has produced them)
@@ -111,7 +123,7 @@ def main():
             rerun.add(job)
     if now.isoweekday() <= 5 and 10 <= now.hour < 16:
         p = load_json(DATA / "market" / "pulse.json", None)
-        if p is not None and age_h(p.get("at")) > 1.0:
+        if p is not None and age_h(p.get("at")) > 1.0 and "free edition" not in str(p.get("src")):   # the free one is daily
             problems.append("Market pulse (movers, commodities, FX) is more than an hour old")
             rerun.add("intraday.yml")
 
@@ -119,10 +131,15 @@ def main():
     wsf = DATA.parent / "config" / "workspace.json"
     if wsf.exists():
         try:
-            w = json.loads(wsf.read_text())
+            w = json.loads(vault.read_bytes(wsf))
             assert isinstance(w.get("models"), list) and isinstance(w.get("watchlists"), list)
         except Exception:  # noqa
             problems.append("config/workspace.json is unreadable — restore from its GitHub history or the app's version list")
+
+    ds = load_json(DATA / "status" / "distributions.json", None)
+    if ds and ds.get("ok") is False and not FREE:      # nothing a free-edition user can act on
+        problems.append(f"Capital-gain feeds returned nothing in distribution season (Yahoo {ds.get('yahooRows', 0)} rows, "
+                        f"iShares table {ds.get('isharesRows', 0)}); {ds.get('estimated', 0)} payouts shown as estimates from prices")
 
     ok = not problems
     prev = load_json(DATA / "status" / "health.json", {}) or {}
@@ -158,7 +175,7 @@ def alert(problems, same):
     except Exception as e:  # noqa
         print("issue lookup failed", e)
         return
-    body = "The DMWP data watchdog found:\n\n" + "\n".join(f"- {p}" for p in problems) + \
+    body = "The Research Terminal data watchdog found:\n\n" + "\n".join(f"- {p}" for p in problems) + \
         "\n\nIt has already re-run the affected job where it could. This issue closes itself when everything checks out."
     if problems and not issues:
         gh("POST", "/issues", {"title": "Data health alert", "body": body, "labels": ["data-health"]})

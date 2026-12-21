@@ -27,7 +27,7 @@ async function fcFacts(t) {
   return M;
 }
 function fcRisk(s, bench, years = 3) {
-  const n = s.d.length, start = ymd(new Date(Date.parse(s.d[n - 1]) - years * 365.25 * 864e5)), i0 = Math.max(1, s.d.findIndex(d => d >= start));
+  const n = s.d.length, start = wd.shift(s.d[n - 1], 0, years), i0 = Math.max(1, wd.onOrBefore(s.d, start) + 1);   // same calendar anchor as the return columns
   if (n - i0 < 200 || s.d[0] > start) return null;
   const r = []; for (let i = i0; i < n; i++) r.push(s.ac[i] / s.ac[i - 1] - 1);
   const mu = r.reduce((a, x) => a + x, 0) / r.length, vol = Math.sqrt(r.reduce((a, x) => a + (x - mu) ** 2, 0) / (r.length - 1) * 252);
@@ -92,7 +92,7 @@ async function vFundCompare(arg) {
     row('Assets (AUM)', F.map(M => M.aum ?? null), v => isNum(v) ? usdB(v) : '—', 1), row('Holdings', list.map((t, k) => (H[k] && H[k].complete ? H[k].n : null) ?? F[k].nHold ?? null), v => isNum(v) ? (+v).toLocaleString() : '—'),
     row('Asset class', F.map(M => M.assetClass), txt), row('Category', F.map(M => M.category), txt),
     row('Price', list.map((t, k) => ST[k] ? ST[k].last : F[k]._price), v => fmt.p(v)), row('NAV', F.map(M => M.nav ?? null), v => fmt.p(v)), row('Premium / discount to NAV', F.map(prem), v => pc(v, 2), 0, 'ETFs')])}</div>
-  <div class="card chartcard"><div class="row between"><h2>Growth of $10,000 <span class="tiny" style="color:#5B6474">total return, common start</span></h2>${segHTML('fcRng', [['1Y', '1Y'], ['3Y', '3Y'], ['5Y', '5Y'], ['10Y', '10Y'], ['Max', 'Max']], LS.get('dmwp:fcrng', '5Y'))}</div><div id="fcCh" style="height:340px"></div><div class="tiny" style="color:#5B6474" id="fcChNote"></div></div>
+  <div class="card chartcard"><div class="row between"><h2>Growth of $10,000 <span class="tiny muted">total return, common start</span></h2>${segHTML('fcRng', [['1Y', '1Y'], ['3Y', '3Y'], ['5Y', '5Y'], ['10Y', '10Y'], ['Max', 'Max']], LS.get('dmwp:fcrng', '5Y'))}</div><div id="fcCh" style="height:340px"></div><div class="tiny muted" id="fcChNote"></div></div>
   <div class="card"><h2>Performance <span class="tiny muted">total return (dividends reinvested)</span></h2>${tbl2(PER.map(([k, l]) => row(l, ST.map(s => s ? s[k] : null), v => pc(v), 1)))}
     <h3 style="margin-top:12px">Calendar years</h3>${tbl2(yrs.map(y => row(y, CAL.map(c => c[y] ?? null), v => pc(v, 1), 1)))}</div>
   <div class="card"><h2>Risk <span class="tiny muted">last 3 years · daily volatility, monthly beta &amp; capture vs SPY</span></h2>${tbl2([
@@ -110,10 +110,10 @@ async function vFundCompare(arg) {
     row('52-week range', ST.map(s => s ? `${fmt.p(s.lo52)} – ${fmt.p(s.hi52)}` : null), txt), row('From 52-week high', ST.map(s => s ? s.last / s.hi52 - 1 : null), v => pc(v, 1)), row('History from', ST.map(s => s ? s.first : null), txt)])}
     <p class="tiny muted">Mutual funds trade once a day at NAV, so volume doesn't apply to them.</p></div>
   <div class="card"><h2>Holdings overlap <span class="tiny muted">sum of the smaller weight in each shared holding</span></h2><div id="fcOv"></div></div>
-  <div class="card"><h2>Top 10 holdings</h2><div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(220px,1fr))">${list.map((t, k) => `<div><b style="color:${col(k)}">${esc(t)}</b><span class="tiny muted"> · ${H[k] ? esc(H[k].source || '') : 'no holdings data'}</span>${H[k] && H[k].holdings ? H[k].holdings.slice(0, 10).map(h => `<div class="row between small" style="border-bottom:1px solid var(--line);padding:3px 0"><span>${h.tk ? coLink(h.tk) : ''} <span class="muted tiny">${esc(String(h.nm || '').slice(0, 22))}</span></span><span class="num">${(+h.w).toFixed(2)}%</span></div>`).join('') : ''}</div>`).join('')}</div></div>
+  <div class="card"><h2>Top 10 holdings</h2><div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(220px,1fr))">${list.map((t, k) => `<div><b><span style="color:${col(k)}">●</span> ${esc(t)}</b><span class="tiny muted"> · ${H[k] ? esc(H[k].source || '') : 'no holdings data'}</span>${H[k] && H[k].holdings ? H[k].holdings.slice(0, 10).map(h => `<div class="row between small" style="border-bottom:1px solid var(--line);padding:3px 0"><span>${h.tk ? coLink(h.tk) : ''} <span class="muted tiny">${esc(String(h.nm || '').slice(0, 22))}</span></span><span class="num">${(+h.w).toFixed(2)}%</span></div>`).join('') : ''}</div>`).join('')}</div></div>
   <div class="card"><h2>Sectors</h2><div id="fcSec"></div></div>
   <div class="card"><h2>Countries</h2><div id="fcCty"></div></div>
-  <p class="tiny muted">Prices, dividends, fund facts and holdings: FMP${list.some((t, k) => S[k] && S[k].src === 'FMP (live)') ? ' (live for funds the robot doesn\'t track)' : ''}. Fund P/E etc.: harmonic averages of the holdings. Past performance doesn't guarantee future results.</p>`;
+  <p class="tiny muted">Prices, dividends, fund facts and holdings: ${feed('FMP', 'Tiingo, Yahoo Finance and fund company files')}${list.some((t, k) => S[k] && S[k].src === 'FMP (live)') ? ' (live for funds the robot doesn\'t track)' : ''}. Fund P/E etc.: harmonic averages of the holdings. Past performance doesn't guarantee future results.</p>`;
   // growth chart
   const drawCh = rng => {
     LS.set('dmwp:fcrng', rng);

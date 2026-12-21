@@ -67,7 +67,7 @@ const TK = {
   },
   file(tbl, ext, txt) {
     const card = tbl.closest('.card, .kpanel'), h = card && card.querySelector('h2, h3');
-    const name = [(document.querySelector('#main h1') || {}).textContent || 'DMWP', h ? h.textContent : ''].join(' ').replace(/[^\w]+/g, '-').replace(/^-|-$/g, '').slice(0, 60);
+    const name = [(document.querySelector('#main h1') || {}).textContent || 'Research-Terminal', h ? h.textContent : ''].join(' ').replace(/[^\w]+/g, '-').replace(/^-|-$/g, '').slice(0, 60);
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([txt], { type: ext === 'csv' ? 'text/csv' : 'text/tab-separated-values' }));
     a.download = `${name || 'table'}-${ymd(new Date())}.${ext}`; document.body.appendChild(a); a.click(); a.remove();
@@ -87,7 +87,11 @@ const TK = {
       const bar = document.createElement('div'); bar.className = 'tkbar noprint';
       bar.innerHTML = `<button class="tkb" data-x="csv" title="Download as CSV">⤓ CSV</button><button class="tkb" data-x="tsv" title="Download as TSV (tab-separated)">⤓ TSV</button><button class="tkb" data-x="copy" title="Copy — paste straight into Excel">⧉ Copy</button>`;
       const host = tbl.closest('.tbl-wrap') || tbl;
-      host.parentNode.insertBefore(bar, host);
+      // in a grid or flex row the bar would become a column of its own (a tall empty strip beside the table):
+      // keep bar and table together in one cell
+      const pd = getComputedStyle(host.parentNode).display;
+      if (/grid|flex/.test(pd)) { const cell = document.createElement('div'); cell.className = 'tkcell'; cell.style.minWidth = '0'; host.parentNode.insertBefore(cell, host); cell.appendChild(bar); cell.appendChild(host); }
+      else host.parentNode.insertBefore(bar, host);
       bar.onclick = async e => {
         const b = e.target.closest('[data-x]'); if (!b) return;
         const rows = TK.rowsForExport(tbl);

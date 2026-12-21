@@ -4,6 +4,8 @@ on:
   schedule:
     - cron: "40 21 * * 1-5"   # ~4:40 pm ET (EST) / 5:40 pm (EDT): closing prices + NAVs
     - cron: "20 12 * * 1-5"   # ~7:20 am ET: issuers have posted overnight holdings files
+  repository_dispatch:
+    types: [refresh-daily]   # the app's "Fresh data" button
   workflow_dispatch:
     inputs:
       full_meta:
@@ -21,11 +23,14 @@ permissions:
   contents: write
   issues: write
 
+env:
+  DATA_KEY: ${{ secrets.DATA_KEY }}   # seals licensed data files (scripts/vault.py); unset = plain files
+
 jobs:
   run:
     if: github.repository != 'brandonchandler26/dmwp-research-free'
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -46,6 +51,11 @@ jobs:
       - name: Active-manager flows (Blue Horseshoe-style tracker)
         run: python scripts/active_flows.py
         continue-on-error: true
+      - name: Capital-gain distributions (Yahoo, fund company pages, price-history check)
+        env:
+          FMP_API_KEY: ${{ secrets.FMP_API_KEY }}
+        run: python scripts/fetch_distributions.py
+        continue-on-error: true
       - name: Fund statistics from FMP (valuation of holdings, N-PORT asset mix, 3Y beta, forward P/E)
         env:
           FMP_API_KEY: ${{ secrets.FMP_API_KEY }}
@@ -55,6 +65,16 @@ jobs:
         env:
           FMP_API_KEY: ${{ secrets.FMP_API_KEY }}
         run: python scripts/fetch_macro.py
+        continue-on-error: true
+      - name: FOMC decisions + meeting schedule (FMP calendar; FRED target-range cross-check)
+        env:
+          FMP_API_KEY: ${{ secrets.FMP_API_KEY }}
+        run: python scripts/fetch_fomc.py
+        continue-on-error: true
+      - name: Treasury yield history back to 1962 (FRED H.15; FMP overlay)
+        env:
+          FMP_API_KEY: ${{ secrets.FMP_API_KEY }}
+        run: python scripts/fetch_yield_history.py
         continue-on-error: true
       - name: Market-wide data (sectors, economy, index members, screener, Congress/insiders)
         env:
@@ -66,7 +86,12 @@ jobs:
           FMP_API_KEY: ${{ secrets.FMP_API_KEY }}
         run: python scripts/fetch_research.py
         continue-on-error: true
-      - name: Free market data (FRED economy, Yahoo indexes/futures/FX/crypto, sector moves)
+      - name: Holidays, P/E history, rating revisions, earnings surprises, filings & events (FMP)
+        env:
+          FMP_API_KEY: ${{ secrets.FMP_API_KEY }}
+        run: python scripts/fetch_extra.py
+        continue-on-error: true
+      - name: Free market data (FRED economy, Yahoo indexes/futures/FX/crypto, sector moves, holidays)
         env:
           FMP_API_KEY: ${{ secrets.FMP_API_KEY }}
         run: python scripts/fetch_free.py
@@ -92,6 +117,8 @@ jobs:
           ALERT_EMAIL: ${{ secrets.ALERT_EMAIL }}
         run: python scripts/alerts.py daily
         continue-on-error: true
+      - name: Seal any plain data files (only when DATA_KEY is set; unchanged files keep the same bytes)
+        run: python scripts/vault.py seal data
       - name: Commit data
         run: |
           bash scripts/commit_push.sh "data: daily $(date -u +%F)" data

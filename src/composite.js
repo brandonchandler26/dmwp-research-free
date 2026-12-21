@@ -47,7 +47,7 @@ function compositeEditor(box, m) {
 function vCompositeBuilder() {
   const plain = modelsSorted().filter(m => !isComp(m));
   const guess = re => (plain.find(m => re.test(m.name)) || {}).id;
-  const S = Object.assign({ eq: guess(/equit|stock|growth|100/i) || (plain[0] || {}).id, fi: guess(/fixed|bond|income/i) || (plain[1] || {}).id, mixes: [100, 80, 70, 60, 50], custom: '', cash: 0.5, cashTk: 'CASH', tpl: 'DMWP {E}/{F}', reb: '', fee: '', feeFreq: '', auto: true }, LS.get('dmwp:compb', {}));
+  const S = Object.assign({ eq: guess(/equit|stock|growth|100/i) || (plain[0] || {}).id, fi: guess(/fixed|bond|income/i) || (plain[1] || {}).id, mixes: [100, 80, 70, 60, 50], custom: '', cash: 0.5, cashTk: 'CASH', tpl: '{E}/{F}', reb: '', fee: '', feeFreq: '', auto: true }, LS.get('dmwp:compb', {}));
   const sets = {}; modelsSorted().filter(isComp).forEach(m => { const k = m.comp.map(p => p.ref).sort().join('+'); (sets[k] = sets[k] || []).push(m); });
   main().innerHTML = `<a class="small muted" href="#/models">← Models</a><h1>Composite model builder</h1>
   <p class="small muted" style="max-width:760px">Pick your equity model and your fixed-income model, tick the mixes you run, and the builder creates (or updates) one model per mix — e.g. <b>60/40</b> = 60% of every equity holding + 40% of every bond holding. From then on you only maintain the two base models: every composite re-weights itself the moment you save a change, keeps the dated allocation history for back-tests, and logs the update in its change log.</p>
@@ -89,7 +89,7 @@ function vCompositeBuilder() {
     const P = plan().filter(p => !p.clash && !p.self && !p.bad); let made = 0, upd = 0;
     for (const p of P) {
       let m = p.ex;
-      if (!m) { m = { id: uid(), name: p.nm, benchmark: eq.benchmark || 'SPY', rebalance: eq.rebalance || 'Q', holdings: [], notes: `Composite: ${p.ew}% ${eq.name}${p.fw ? ` + ${p.fw}% ${fi.name}` : ''}${p.c ? ` + ${p.c}% cash` : ''}.`, initial: eq.initial || 10000, fee: eq.fee || 0, feeFreq: eq.feeFreq || 'D', feeAccrue: !!eq.feeAccrue }; WS.models.push(m); made++; } else upd++;
+      if (!m) { m = { id: uid(), name: p.nm, benchmark: eq.benchmark || 'SPY', rebalance: eq.rebalance || 'Q', holdings: [], notes: `Composite: ${p.ew}% ${eq.name}${p.fw ? ` + ${p.fw}% ${fi.name}` : ''}${p.c ? ` + ${p.c}% cash` : ''}.`, initial: eq.initial || 10000, fee: eq.fee || 0, feeFreq: eq.feeFreq || FEE_DEFAULT, feeAccrue: !!eq.feeAccrue }; WS.models.push(m); made++; } else upd++;
       m.comp = p.comp; m.compBench = $('#cbAuto').checked ? true : false;
       if ($('#cbReb').value) m.rebalance = $('#cbReb').value;
       if ($('#cbFee').value !== '') m.fee = +$('#cbFee').value;

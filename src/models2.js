@@ -1,7 +1,7 @@
 /* ===== Model portfolio tabs, Koyfin layout =====
    Summary · Exposure · Performance Chart · Returns Analysis · Historical Returns · Risk · Analysis · Holdings Matrix · Scatter Plot */
-const MTABS2 = ['Summary', 'Exposure', 'Performance Chart', 'Returns Analysis', 'Historical Returns', 'Risk', 'Analysis', 'Holdings Matrix', 'Scatter Plot', 'Efficient Frontier', 'Notes & Log'];
-const RANGE_TABS = new Set(['Performance Chart', 'Returns Analysis', 'Risk', 'Analysis', 'Scatter Plot']);
+const MTABS2 = ['Summary', 'Exposure', 'Performance Chart', 'Returns Analysis', 'Historical Returns', 'Risk', 'Analysis', 'Holdings Matrix', 'Scatter Plot', 'Efficient Frontier', 'Version History', 'Notes & Log'];
+const RANGE_TABS = new Set(['Version History', 'Performance Chart', 'Returns Analysis', 'Risk', 'Analysis', 'Scatter Plot']);
 function mTabNow() {
   let t = LS.get('dmwp:mtab', 'Summary');
   t = ({ Performance: 'Performance Chart', Contribution: 'Returns Analysis', 'Stress & factors': 'Analysis', Correlation: 'Analysis', Holdings: 'Holdings Matrix', 'Look-through': 'Holdings Matrix' })[t] || t;
@@ -18,7 +18,8 @@ function subSeg(key, opts, def) {
   const cur = opts.includes(LS.get(key, def)) ? LS.get(key, def) : def;
   return { cur, html: `<div class="subtabs" data-k="${key}">${opts.map(o => `<button class="${o === cur ? 'on' : ''}">${esc(o)}</button>`).join('')}</div>` };
 }
-function wireSub(root, m) { $$('.subtabs', root).forEach(s => $$('button', s).forEach(b => b.onclick = () => { LS.set(s.dataset.k, b.textContent); analyze(m); })); }
+/* only subSeg rows (data-k): tabs with their own button rows, like the Efficient Frontier presets, wire themselves */
+function wireSub(root, m) { $$('.subtabs[data-k]', root).forEach(s => $$('button', s).forEach(b => b.onclick = () => { LS.set(s.dataset.k, b.textContent); analyze(m); })); }
 const nm = t => t === 'CASH' ? 'Cash' : t === 'FEE' ? 'Advisor fees' : t.startsWith('@') ? 'Model sleeve' : (nameOf(t) || '');
 const tkCell = t => t.startsWith('@') ? `<b>◧ ${esc(t.slice(1))}</b>` : t === 'CASH' ? '<b>CASH</b>' : tkLink(t);
 const csvBtn = (id) => `<button class="btn sm ghost dl" data-dl="${id}">⤓ Download</button>`;
@@ -36,6 +37,7 @@ async function analyze(m) {
   const missM = allTickersDeep(m).filter(pending);
   if (missM.length) return loadPanel(out, missM, () => analyze(m));
   const base = m.name.replace(/[^\w]+/g, '-');
+  $$('#mPer button').forEach(b => b.classList.toggle('on', b.textContent === LS.get('dmwp:mper', '1Y')));   // Version History may have cleared these
   try {
     if (tab === 'Summary') await tabSummary(m, out);
     else if (tab === 'Exposure') await tabExposure(m, out);
@@ -48,6 +50,7 @@ async function analyze(m) {
     else if (tab === 'Holdings Matrix') await analyzeLegacy(m, 'Holdings');
     else if (tab === 'Scatter Plot') await tabScatter(m, out);
     else if (tab === 'Efficient Frontier') await tabOptimize(m, out);
+    else if (tab === 'Version History') await tabVersions(m, out);
   } catch (e) { console.error(e); out.innerHTML = `<div class="notice warn">Couldn't build this tab: ${esc(e.message)}</div>`; }
   wireSub(out, m); wireDl(out, base);
 }
@@ -90,7 +93,7 @@ const STY_R = ['Large', 'Mid', 'Small'], STY_C = ['Value', 'Blend', 'Growth'], F
 async function tabSummary(m, out) {
   const r = await runModel(m, 'max'); if (r.error) { out.innerHTML = `<p class="muted">${esc(r.error)}</p>`; return; }
   const bm = { holdings: r.bench.map(b => ({ t: b.t, w: b.w })), benchmark: m.benchmark, rebalance: 'M' };
-  const rB = await runModel(bm, 'max');
+  const rB = await runModel(bm, 'max', undefined, { asBenchmark: true });
   const E = await exposures(m.holdings), EB = await exposures(bm.holdings);
   const er = wavg(E, 'er', 'erCov'), yl = wavg(E, 'yld', 'yldCov'), erB = wavg(EB, 'er', 'erCov'), ylB = wavg(EB, 'yld', 'yldCov');
   const K = ['QTD', 'YTD', '1Y', '3Y', '5Y', '10Y'];
@@ -220,7 +223,7 @@ async function tabReturns(m, out) {
     const bar = (v, mm) => `<span class="cbar"><i class="${v >= 0 ? 'pos' : 'neg'}" style="width:${Math.abs(v) / mm * 100}%"></i></span>`;
     out.innerHTML = `${s.html}${short}<div class="row between" style="margin:6px 0">${span}${csvBtn('raC')}</div><div class="tbl-wrap"><table class="t ra" id="raC"><tr><th class="l">Ticker</th><th class="l">Name</th><th>Start Weight</th><th>Return</th><th>End Weight</th><th class="l" style="min-width:170px">Contribution</th><th class="l hide-sm" style="min-width:150px">vs ${esc(benchName(m))}</th></tr>
       <tr class="tot"><td class="txt">TOTAL</td><td></td><td></td><td></td><td></td><td class="l"><b class="${cls(r.sp.R)}">${pc2(r.sp.R)}</b></td><td class="l hide-sm"><b class="${cls(r.sp.R - r.sb.R)}">${bps(r.sp.R - r.sb.R)}</b> <span class="tiny muted">(${esc(benchName(m))} ${pc2(r.sb.R)})</span></td></tr>
-      ${rows.map(x => `<tr><td>${x.t === 'FEE' ? '—' : tkCell(x.t)}</td><td class="txt l small">${x.t === 'FEE' ? `<i>Advisor fees</i> <span class="muted tiny">${(+m.fee).toFixed(2)}%/yr · ${esc((FEE_METHODS.find(x => x[0] === (m.feeFreq || 'D')) || [])[1] || '')}</span>` : esc(nm(x.t).slice(0, 38))}</td><td>${x.sw === null ? '' : pc2(x.sw)}</td><td class="${cls(x.ret)}">${x.t === 'FEE' ? '' : pc2(x.ret)}</td><td>${x.ew === null ? '' : pc2(x.ew)}</td><td class="l">${bar(x.ct, mx)} <span class="${cls(x.ct)}">${bps(x.ct)}</span></td><td class="l hide-sm">${bar(x.act, mxa)} <span class="${cls(x.act)}">${bps(x.act)}</span></td></tr>`).join('')}</table></div>
+      ${rows.map(x => `<tr><td>${x.t === 'FEE' ? '—' : tkCell(x.t)}</td><td class="txt l small">${x.t === 'FEE' ? `<i>Advisor fees</i> <span class="muted tiny">${(+m.fee).toFixed(2)}%/yr · ${esc((FEE_METHODS.find(x => x[0] === (m.feeFreq || FEE_DEFAULT)) || [])[1] || '')}</span>` : esc(nm(x.t).slice(0, 38))}</td><td>${x.sw === null ? '' : pc2(x.sw)}</td><td class="${cls(x.ret)}">${x.t === 'FEE' ? '' : pc2(x.ret)}</td><td>${x.ew === null ? '' : pc2(x.ew)}</td><td class="l">${bar(x.ct, mx)} <span class="${cls(x.ct)}">${bps(x.ct)}</span></td><td class="l hide-sm">${bar(x.act, mxa)} <span class="${cls(x.act)}">${bps(x.act)}</span></td></tr>`).join('')}</table></div>
       <div class="tiny muted" style="margin-top:6px">Contribution = each holding's share of the model's return (1 bp = 0.01%); the rows add up exactly to the total. "vs ${esc(benchName(m))}" = how much each holding added to or subtracted from the lead over the benchmark (also adds up exactly). Daily drifted weights, Carino-linked. Start/End weight = weight at the start and end of the range, after drift.</div>`;
   } else {
     const ckey = Object.keys(CLASSIFY).includes(LS.get('dmwp:attcls', 'Category')) ? LS.get('dmwp:attcls', 'Category') : 'Category';
@@ -244,7 +247,7 @@ async function tabReturns(m, out) {
 async function tabHistory(m, out) {
   const r = await runModel(m, 'max'); if (r.error) { out.innerHTML = `<p class="muted">${esc(r.error)}</p>`; return; }
   const bm = { holdings: r.bench.map(b => ({ t: b.t, w: b.w })), benchmark: m.benchmark, rebalance: 'M' };
-  const rB = await runModel(bm, 'max');
+  const rB = await runModel(bm, 'max', undefined, { asBenchmark: true });
   const K = [['1D', '1 Day'], ['1W', '1 Week'], ['1M', '1 Month'], ['3M', '3 Month'], ['6M', '6 Month'], ['MTD', 'MTD'], ['QTD', 'QTD'], ['YTD', 'YTD'], ['1Y', '1 Year'], ['3Y', '3 Year CAGR'], ['5Y', '5 Year CAGR'], ['10Y', '10 Year CAGR']];
   const vM = K.map(([k]) => trailing(r.bt, k)), vB = K.map(([k]) => rB.error ? null : trailing(rB.bt, k));
   const s = subSeg('dmwp:msub:mr', ['Portfolio', 'Benchmark', 'Vs. Benchmark'], 'Portfolio');

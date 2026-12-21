@@ -1,8 +1,35 @@
-/* ===== DMWP Research — views ===== */
+/* ===== Research Terminal — views ===== */
 const main = () => $('#main');
 const nav = (h) => { location.hash = h; };
 const qspan = (t, f, extra = '') => `<span data-q="${esc(t)}" data-f="${f}" ${extra}>…</span>`;
-const tkLink = t => `<a class="tk" href="#/chart/${encodeURIComponent(t)}">${esc(t)}</a>`;
+/* ---------- Where a ticker opens ----------
+   Every ticker click and the header search start on the research page: the fund page for ETFs, mutual funds and
+   money-market funds, company research for stocks. Indexes, futures, FX, crypto and models have no research page, so
+   they open the chart. Links point at #/open/T because the type often isn't known when the link is drawn; vOpen looks
+   it up (meta file, on-demand file, screener snapshot, live FMP profile) and replaces the address, so Back skips it. */
+const FUNDISH = new Set(['ETF', 'MUTUALFUND', 'MONEYMARKET']);
+const chartOnly = t => /^[\^@]|=F$|=X$|-USD$/.test(t);
+const noResearch = () => EDITION === 'free' && !FMPX.on();   // company research needs an FMP key; the free edition opens the chart
+const stockRoute = t => (noResearch() ? '#/chart/' : '#/company/') + encodeURIComponent(t);
+function openRoute(t) {
+  t = String(t || '').trim().toUpperCase(); const e = encodeURIComponent(t);
+  if (t.startsWith('#')) return '#/assets/' + encodeURIComponent(t.slice(1));
+  if (chartOnly(t)) return '#/chart/' + e;
+  const tp = D.meta[t] && D.meta[t].type;
+  if (FUNDISH.has(tp)) return '#/funds/' + e;
+  if (tp === 'INDEX' || tp === 'FUTURE' || tp === 'CRYPTO' || tp === 'FX') return '#/chart/' + e;
+  if (tp) return stockRoute(t);
+  return /^[A-Z]{4}X$/.test(t) ? '#/funds/' + e : null;   // type unknown: vOpen looks it up
+}
+const openHref = t => openRoute(t) || '#/open/' + encodeURIComponent(String(t).toUpperCase());
+const openT = t => nav(openHref(t));
+async function vOpen(t) {
+  t = (t || '').trim().toUpperCase(); if (!t) return nav('#/markets');
+  let r = openRoute(t);
+  if (!r) { main().innerHTML = `<p class="muted small">Opening ${esc(t)}…</p>`; const h = location.hash; await metaFill([t]).catch(() => 0); if (location.hash !== h) return; r = openRoute(t) || stockRoute(t); }
+  location.replace(location.pathname + location.search + r);
+}
+const tkLink = t => `<a class="tk" href="${openHref(t)}">${esc(t)}</a>`;
 const pending = t => !OD.have(t);
 /* Loader card shown while a new ticker is fetched; re-runs `redo` when data lands */
 function loadPanel(el, tickers, redo) {
@@ -19,7 +46,61 @@ function loadPanel(el, tickers, redo) {
   });
 }
 
+/* ---------- Today sparklines (iOS Stocks style) ----------
+   The latest session's 5-minute line across the full session width (blank to the right while trading), a dotted
+   line at the prior close, green above it / red below it. Used by the Markets tiles and the watchlist "Today" column. */
+const DAYSPK = {};   // t -> last rendered svg, so 20-second redraws don't flicker
+async function dayLine(t, q) {
+  let s = await intraday(t).catch(() => null);
+  const nowS = Date.now() / 1000, lastTs = s && s.ts.length ? s.ts[s.ts.length - 1] : 0;
+  // robot file is behind during/after today's session: top up from FMP live bars (cached ~1 min)
+  if (FMPX.on() && nowS - lastTs > 900) {
+    const z = lastTs ? sessionOf(t, lastTs) : null, today = etParts(nowS).date;
+    const done = z && z.key >= today && z.rel >= z.close - 5;
+    if (!done) { const f = await intradayFMP(t).catch(() => null); if (f && f.ts.length && f.ts[f.ts.length - 1] > lastTs) s = f; }
+  }
+  if (!s || !s.ts.length || /-USD$|=X$/.test(t)) return null;
+  const ss = s.ts.map(ts => sessionOf(t, ts)), inS = i => ss[i].rel >= ss[i].open && ss[i].rel < ss[i].close;
+  let last = -1; for (let i = s.ts.length - 1; i >= 0; i--) if (inS(i)) { last = i; break; }
+  if (last < 0) return null;
+  const Z = ss[last], x = [], y = [];
+  for (let i = 0; i <= last; i++) if (ss[i].key === Z.key && inS(i)) { x.push(ss[i].rel + 5); y.push(s.c[i]); }   // bar close sits at the bar's end
+  x.unshift(Z.open); y.unshift(s.o[s.ts.findIndex((ts, i) => ss[i].key === Z.key && inS(i))]);
+  // live price on the end (the closing auction isn't in the 5-minute bars)
+  if (q && isNum(q.p) && q.ts) { const zq = sessionOf(t, q.ts); if (zq.key === Z.key && zq.rel > x[x.length - 1] - 5) { x.push(Math.min(zq.rel, Z.close)); y.push(q.p); } }
+  // prior close: the daily close before this session (falls back to the quote's)
+  let pc = null; const d = await prices(t).catch(() => null);
+  if (d && d.d.length) { let k = d.d.length - 1; while (k >= 0 && d.d[k] >= Z.key) k--; if (k >= 0) pc = d.c[k]; }
+  if (!isNum(pc) && q) pc = q.pc;
+  return { x, y, open: Z.open, close: Z.close, pc, key: Z.key };
+}
+function daySparkSVG(L, w, h, dir) {
+  if (!L || L.x.length < 2) return '';
+  // a minimum height: a series quoted to 2 decimals that only ticks 4.98 <-> 4.99 (the 10-yr yield) must not fill the
+  // box with square waves; moves smaller than 0.25% of the level stay small on the chart
+  const vals = isNum(L.pc) ? [...L.y, L.pc] : L.y, mn0 = Math.min(...vals), mx0 = Math.max(...vals), pad = Math.max(0, Math.abs((mn0 + mx0) / 2) * 0.0025 - (mx0 - mn0)) / 2;
+  const mn = mn0 - pad, mx = mx0 + pad, rg = mx - mn || 1;
+  const X = m => ((m - L.open) / (L.close - L.open) * w).toFixed(1), Y = v => (h - 2 - (v - mn) / rg * (h - 4)).toFixed(1);
+  const up = isNum(dir) ? dir >= 0 : !isNum(L.pc) || L.y[L.y.length - 1] >= L.pc;
+  const base = isNum(L.pc) ? `<line x1="0" x2="${w}" y1="${Y(L.pc)}" y2="${Y(L.pc)}" stroke="var(--muted)" stroke-width="1" stroke-dasharray="1.5 2.5" opacity=".7"/>` : '';
+  return `<svg class="spark" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">${base}<polyline fill="none" stroke="${up ? 'var(--up)' : 'var(--down)'}" stroke-width="1.5" stroke-linejoin="round" points="${L.x.map((m, i) => X(m) + ',' + Y(L.y[i])).join(' ')}"/></svg>`;
+}
+/* today's line for ticker t into element el (falls back to the 3-month line, still colored by today's move) */
+async function daySpark(el, t, w, h, q) {
+  if (!el) return;
+  q = q || D.quotes[t] || await Q.get(t).catch(() => null);
+  const L = await dayLine(t, q).catch(() => null);
+  // color by the quote's day move when it's for the session drawn (matches the % shown next to it)
+  const qd = q && q.ts ? sessionOf(t, q.ts).key : null, dir = q && isNum(q.pct) && (!L || qd === L.key) ? q.pct : null;
+  let svg = L ? daySparkSVG(L, w, h, dir) : '';
+  if (!svg) { const st = STATS[t] || await tickerStats(t).catch(() => null); if (st && st.spark) svg = sparkSVG(st.spark, w, h, isNum(dir) ? dir : st.d1); }
+  if (svg) { DAYSPK[t + '|' + w] = svg; if (el.isConnected !== false) el.innerHTML = svg; }
+}
+const tileSpark = (el, t, q) => daySpark(el, t, 130, 28, q);
+
 /* ---------- live quote updater ---------- */
+/* yields quoted in percent: their daily change reads in basis points, not as a % of the yield */
+const YIELD_IDX = new Set(['^TNX', '^IRX', '^FVX', '^TYX']);
 const QW = {
   set: new Set(), timer: null,
   watch(ts) { ts.forEach(t => this.set.add(t)); this.tick(); if (!this.timer) this.timer = setInterval(() => this.tick(), 20000); },
@@ -31,10 +112,11 @@ const QW = {
       $$(`[data-q="${CSS.escape(t)}"]`).forEach(el => {
         const f = el.dataset.f;
         if (f === 'p') el.textContent = fmt.p(q.p);
+        else if (f === 'spark') tileSpark(el, t, q);
         else if (f === 'chg') { el.textContent = (q.chg > 0 ? '+' : '') + fmt.p(q.chg); el.className = cls(q.chg); }
-        else if (f === 'pct') { el.textContent = fmt.pct(q.pct); el.className = cls(q.pct); }
+        else if (f === 'pct') { if (YIELD_IDX.has(t)) { const bp = (q.p - q.pc) * 100; el.textContent = isNum(bp) ? `${bp > 0 ? '+' : ''}${bp.toFixed(1)} bp` : '—'; el.className = cls(bp); } else { el.textContent = fmt.pct(q.pct); el.className = cls(q.pct); } }
         else if (f === 'both') { el.innerHTML = `<span class="${cls(q.chg)}">${q.chg > 0 ? '+' : ''}${fmt.p(q.chg)} (${fmt.pct(q.pct)})</span>`; }
-        else if (f === 'ext') { const e = q.ext; el.innerHTML = e ? `${e.kind === 'post' ? 'After hours' : 'Pre-market'} <b class="num">${fmt.p(e.p)}</b> <span class="${cls(e.chg)}">${e.chg > 0 ? '+' : ''}${fmt.p(e.chg)} (${fmt.pct(e.pct)})</span>` : ''; }
+        else if (f === 'ext') { const e = q.ext; el.innerHTML = e ? `${extLabel(e.kind)} <b class="num">${fmt.p(e.p)}</b> <span class="${cls(e.chg)}">${e.chg > 0 ? '+' : ''}${fmt.p(e.chg)} (${fmt.pct(e.pct)})</span>` : ''; }
         else if (f === 'src') { const d = q.ts ? new Date(q.ts * 1000) : null; el.textContent = (/close/.test(q.src) ? 'At close' : q.src) + (d ? ' · ' + (/close|NAV/.test(q.src) ? d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }) : fmtTZ(d.getTime(), { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) + ' ' + tzAbbr(d)) : ''); }
         else if (f === 'vs50' || f === 'vs200') { const st = STATS[t]; const m = st && st[f === 'vs50' ? 'sma50' : 'sma200']; const v = m ? q.p / m - 1 : null; el.textContent = fmt.pct(v, 1); el.className = cls(v); }
       });
@@ -51,20 +133,23 @@ async function vMarkets() {
   <div class="small muted" id="fresh" style="margin:-4px 0 8px"></div>
   ${EDITION === 'free' && D.mode !== 'live' ? '<a href="#/setup" style="display:block;text-decoration:none;color:var(--ink);margin:0 0 10px"><div class="notice warn" style="margin:0"><b>Free edition — not set up yet.</b> You\'re looking at demo data. <span class="small">Open the setup guide (about 15 minutes) →</span></div></a>' : ''}
   <a id="mxChip" href="#/mechanics" class="hide" style="display:block;text-decoration:none;color:var(--ink);margin:0 0 10px"></a>
-  <div class="tiles" id="tiles">${MKT_TILES.map(([t, n]) => `<div class="tile" data-t="${t}"><div class="row between"><b>${esc(n)}</b><span class="tiny muted">${esc(t.replace('^', '').replace('=F', '').replace('-Y.NYB', ''))}</span></div><div class="p">${qspan(t, 'p')}</div><div class="small">${qspan(t, 'pct')}</div><div class="spk"></div></div>`).join('')}</div>
+  <div class="tiles" id="tiles">${MKT_TILES.map(([t, n]) => `<div class="tile" data-t="${t}"><div class="row between"><b>${esc(n)}</b><span class="tiny muted">${esc(t.replace('^', '').replace('=F', '').replace('-Y.NYB', ''))}</span></div><div class="p">${qspan(t, 'p')}</div><div class="small">${qspan(t, 'pct')}</div><div class="spk" data-q="${esc(t)}" data-f="spark"></div></div>`).join('')}</div>
   <div class="card" style="margin-top:14px"><div class="row between"><h2>U.S. indexes &amp; benchmarks</h2><span class="tiny muted">tap a row for its chart</span></div><div id="idxTbl"><p class="muted small">Loading…</p></div></div>
   <div id="puBody"><p class="muted small">Loading…</p></div>`;
-  $$('#tiles .tile').forEach(el => el.onclick = () => nav('#/chart/' + encodeURIComponent(el.dataset.t)));
+  $$('#tiles .tile').forEach(el => el.onclick = () => openT(el.dataset.t));
   QW.watch(MKT_TILES.map(x => x[0]));
-  prices('SPY').then(sp => { if ($('#fresh')) $('#fresh').innerHTML = D.mode === 'demo' ? 'Demo data — synthetic prices' : `Daily closes through ${esc(sp ? sp.d[sp.d.length - 1] : '—')} · quotes ${WS.settings.fmp ? 'real-time (FMP)' : WS.settings.finnhub ? 'real-time (Finnhub)' : '15-min delayed'}`; });
+  prices('SPY').then(sp => { if ($('#fresh')) $('#fresh').innerHTML = D.mode === 'demo' ? 'Demo data — synthetic prices' : `Daily closes through ${esc(sp ? sp.d[sp.d.length - 1] : '—')} · quotes ${WS.settings.fmp ? 'real-time (FMP)' : WS.settings.finnhub ? 'real-time (Finnhub)' : feed('15-min delayed', 'delayed')} ${mi('mkt.tiles')} <a class="tiny" href="#/methodology">How numbers are calculated</a>`; });
   indexReturns($('#idxTbl'));
   dataFile('data/market/mechanics.json').then(M => { const el = $('#mxChip'), S = M && M.score; if (!el || !S) return; el.classList.remove('hide'); el.innerHTML = `<div class="notice" style="margin:0">⚡ <b>Market mechanics: <span class="${mxVerdictCls(S.verdict)}">${esc(S.verdict)}</span></b> <span class="small muted">(score ${S.total > 0 ? '+' : ''}${S.total} · ${S.parts.filter(p => p.s < 0).length} headwinds, ${S.parts.filter(p => p.s > 0).length} tailwinds${S.stretched ? ' · stretched setup' : ''})</span> <span class="small">Details →</span></div>`; });
   pulseSection();
-  for (const el of $$('#tiles .tile')) { const s0 = await tickerStats(el.dataset.t); if (s0 && el.isConnected) $('.spk', el).innerHTML = sparkSVG(s0.spark, 130, 28); }
+  for (const el of $$('#tiles .tile')) { const s0 = await tickerStats(el.dataset.t); if (s0 && el.isConnected) tileSpark($('.spk', el), el.dataset.t); }
 }
 
 function yieldCurveSVG(y) {
-  const n = y.d.length, idx = [[n - 1, 'Today', 'var(--c1)', ''], [Math.max(0, n - 22), '1M ago', 'var(--c2)', '4 3'], [Math.max(0, n - 253), '1Y ago', 'var(--muted)', '2 3']];
+  // 1M / 1Y ago = the close on/before the same date a month / year back, as in the table beside it (audit Dec 20, 2026:
+  // 253 rows back was 2025-12-16 while the table used 2025-12-18)
+  const n = y.d.length, ago = m => Math.max(0, _onOrBefore(y.d, _shiftD(y.d[n - 1], m)));
+  const idx = [[n - 1, 'Today', 'var(--c1)', ''], [ago(1), '1M ago', 'var(--c2)', '4 3'], [ago(12), '1Y ago', 'var(--muted)', '2 3']];
   const W = 520, H = 230, pl = 36, pr = 12, pt = 14, pb = 34;
   const vals = idx.flatMap(([i]) => y.tenors.map(t => y.s[t][i])).filter(isNum);
   const mn = Math.floor(Math.min(...vals) * 4) / 4 - .25, mx = Math.ceil(Math.max(...vals) * 4) / 4 + .25;
@@ -151,19 +236,20 @@ async function vChart(t) {
   const st = await tickerStats(t);
   const kv = [];
   const wc = await wlCalc(t, null).catch(() => null);
+  let px = st ? st.last : null;   // latest price: live during the session, else the official close
   if (wc) {
-    const q = await Q.get(t).catch(() => null), Lv = wlLive(wc, q), y0 = Lv.asOf.slice(0, 4) + '-01-01';
+    const q = await Q.get(t).catch(() => null), Lv = wlLive(wc, q), y0 = Lv.asOf.slice(0, 4) + '-01-01'; px = Lv.price;
     const both = (a, b) => `<span class="${cls(a)}">${fmt.pct(a)}</span> <span class="muted">/</span> <span class="${cls(b)}" style="font-weight:500">${fmt.pct(b)}</span>`;
-    kv.push(['YTD <span class="muted tiny">total / price</span>', both(Lv.ret(y0, true), Lv.ret(y0, false))], ['1Y <span class="muted tiny">total / price</span>', both(Lv.retBack(0, 1, true), Lv.retBack(0, 1, false))], ['3Y ann. <span class="muted tiny">total / price</span>', both(Lv.ann(3, true), Lv.ann(3, false))], ['5Y ann. <span class="muted tiny">total / price</span>', both(Lv.ann(5, true), Lv.ann(5, false))], ['10Y ann. <span class="muted tiny">total / price</span>', both(Lv.ann(10, true), Lv.ann(10, false))], ['TTM dist. yield', isNum(wc.ttmYld) ? (wc.ttmYld * 100).toFixed(2) + '%' : '—']);
-    const yb = $('#ytdBoth'); if (yb) yb.innerHTML = `YTD <b class="${cls(Lv.ret(y0, true))}">${fmt.pct(Lv.ret(y0, true))}</b> total return · <b class="${cls(Lv.ret(y0, false))}">${fmt.pct(Lv.ret(y0, false))}</b> price <span class="muted tiny">(from Dec 31 close ${fmt.p(wc.s.c[wd.before(wc.s.d, y0)])})</span>`;
+    kv.push([`YTD <span class="muted tiny">total / price</span>${mi('ret.todate')}`, both(Lv.ret(y0, true), Lv.ret(y0, false))], [`1Y <span class="muted tiny">total / price</span>${mi('ret.period')}`, both(Lv.retBack(0, 1, true), Lv.retBack(0, 1, false))], [`3Y ann. <span class="muted tiny">total / price</span>${mi('ret.ann')}`, both(Lv.ann(3, true), Lv.ann(3, false))], [`5Y ann. <span class="muted tiny">total / price</span>${mi('ret.ann')}`, both(Lv.ann(5, true), Lv.ann(5, false))], [`10Y ann. <span class="muted tiny">total / price</span>${mi('ret.ann')}`, both(Lv.ann(10, true), Lv.ann(10, false))], ['TTM dist. yield', isNum(wc.ttmYld) ? (wc.ttmYld * 100).toFixed(2) + '%' : '—']);
+    const yb = $('#ytdBoth'); if (yb) yb.innerHTML = `YTD <b class="${cls(Lv.ret(y0, true))}">${fmt.pct(Lv.ret(y0, true))}</b> total return · <b class="${cls(Lv.ret(y0, false))}">${fmt.pct(Lv.ret(y0, false))}</b> price <span class="muted tiny">(from Dec 31 close ${fmt.p(wc.s.c[wd.before(wc.s.d, y0)])})</span>${mi('ret.todate')}`;
   }
-  if (st) kv.push(['52-wk range', `${fmt.p(st.lo52)} – ${fmt.p(st.hi52)}`], ['From 52-wk high', fmt.pct(st.last / st.hi52 - 1, 1)], ['vs SMA 50', fmt.pct(st.sma50 ? st.last / st.sma50 - 1 : null, 1)], ['vs SMA 200', fmt.pct(st.sma200 ? st.last / st.sma200 - 1 : null, 1)], ['RSI 14', fmt.x(st.rsi, 1)], ['Avg vol (3M)', `${fmt.big(st.avgVol)} sh <span class="tiny muted">≈ $${fmt.big(st.avgVol * st.last)}/day</span>`], ['History from', st.first]);
-  if (m.erPct != null) kv.push(['Expense ratio', fmt.w(m.erPct)]);
-  if (m.aum) kv.push(['Assets', '$' + fmt.big(m.aum)]);
+  if (st) kv.push([`52-wk range${mi('hi52.intra')}`, `${fmt.p(st.lo52)} – ${fmt.p(st.hi52)}`], [`52-wk closing range${mi('hi52.close')}`, `${fmt.p(st.lo52c)} – ${fmt.p(st.hi52c)}`], [`From 52-wk high${mi('hi52.intra')}`, fmt.pct(px / st.hi52 - 1, 1)], [`vs SMA 50${mi('sma')}`, fmt.pct(st.sma50 ? px / st.sma50 - 1 : null, 1) + (st.sma50 ? ` <span class="tiny muted">${fmt.p(st.sma50)}</span>` : '')], [`vs SMA 200${mi('sma')}`, fmt.pct(st.sma200 ? px / st.sma200 - 1 : null, 1) + (st.sma200 ? ` <span class="tiny muted">${fmt.p(st.sma200)}</span>` : '')], [`RSI 14${mi('rsi')}`, fmt.x(st.rsi, 1)], [`Avg vol (3M)${mi('avgvol')}`, `${fmt.big(st.avgVol)} sh <span class="tiny muted">≈ $${fmt.big(st.avgVol * px)}/day</span>`], ['History from', st.first]);
+  if (m.erPct != null) kv.push([`Expense ratio${mi('fund.facts')}`, fmt.w(m.erPct)]);
+  if (m.aum) kv.push([`Assets${mi('fund.facts')}`, '$' + fmt.big(m.aum)]);
   if (m.category) kv.push(['Category', esc(m.category)]);
   if (m.sector) kv.push(['Sector', esc(m.sector)]);
-  if (m.mcap) kv.push(['Market cap', '$' + fmt.big(m.mcap)]);
-  if (m.pe) kv.push(['P/E (ttm)', fmt.x(m.pe, 1)]);
+  if (m.mcap) kv.push([`Market cap${mi('fmp.mcap')}`, '$' + fmt.big(m.mcap)]);
+  if (m.pe) kv.push([`P/E (ttm)${mi(['ETF', 'MUTUALFUND'].includes(typeOf(t)) ? 'fund.pe' : 'fmp.ratios')}`, fmt.x(m.pe, 1)]);
   $('#kv').innerHTML = st ? kv.map(([k, v]) => `<div>${k}<b>${v}</b></div>`).join('') : `<p class="muted small">Stats appear once the history loads.</p>`;
 }
 /* Daily bars -> weekly or monthly bars (absolute end indexes kept so daily indicators can be sampled) */
@@ -183,7 +269,8 @@ function aggregateBars(x, o, h, l, c, v, i0, per) {
    evening before → 5:00 pm ET. Before the open, the last full session shows. While a session is live, empty slots run
    to the close so the day fills in left to right. Anything else (FX, crypto) keeps the calendar-day view. */
 function addDays(ymd, k) { const d = new Date(ymd + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + k); return d.toISOString().slice(0, 10); }
-function earlyCloseMin(ymd) {   // NYSE 1:00 pm closes: day after Thanksgiving, Christmas Eve, July 3 (weekdays)
+function earlyCloseMin(ymd) {   // NYSE early close in ET minutes: the robot's exchange calendar (FMP) first, else the usual 1:00 pm days
+  if (D.hol && D.hol[ymd]) return D.hol[ymd].closed ? null : D.hol[ymd].close || null;
   const d = new Date(ymd + 'T12:00:00Z'), y = d.getUTCFullYear(), m = d.getUTCMonth() + 1, day = d.getUTCDate(), wd = d.getUTCDay();
   if (wd === 0 || wd === 6) return null;
   const nov1 = new Date(Date.UTC(y, 10, 1)).getUTCDay(), thanks = 1 + ((4 - nov1 + 7) % 7) + 21;
@@ -245,7 +332,7 @@ async function drawMain(t, S) {
         if (inWin && z.rel > z.close) qts = tp1 === 'REG' ? Math.round(etInstant(z.close, z.key) / 1000) : qts; }
       if (q && qts > x[x.length - 1] + 60 && isNum(q.p) && inWin) { x.push(qts); o.push(c[c.length - 1]); h.push(Math.max(q.p, c[c.length - 1])); l.push(Math.min(q.p, c[c.length - 1])); c.push(q.p); v.push(0); }
       if (uniq.length < days) note = `Only ${uniq.length} sessions of intraday bars stored so far. `;
-      note += `5-minute bars${D.mode === 'demo' ? ' (demo)' : s.live ? ' live from FMP, chart refreshes every minute' : ', refreshed every 15 min'}.`;
+      note += `5-minute bars${D.mode === 'demo' ? ' (demo)' : s.live ? ' live from FMP, chart refreshes every minute' : ', refreshed ' + feed('every 15 min', 'hourly in market hours')}.`;
     } else if (days === 1) {   // never substitute a longer range for 1D
       const box = $('#chart'); box.classList.remove('chartbox');
       box.innerHTML = `<div class="notice warn">Intraday (5-minute) bars for ${esc(t)} aren't available right now. <button class="btn sm" id="chRetry">Try again</button></div>`;
@@ -391,13 +478,16 @@ async function vModels(arg) {
   if (arg === 'compare') return vCompare();
   if (arg === 'composite') return vCompositeBuilder();
   if (arg && arg.startsWith('test/')) return vTest(arg.slice(5));
+  if (arg && arg.startsWith('snap/')) return vCmpSnap(arg.slice(5));
+  if (arg && arg.startsWith('topstocks/')) return vTopStocks(arg.slice(10));
+  if (arg && arg.startsWith('cheaper/')) return vCheaper(arg.slice(8));
   let m = WS.models.find(x => x.id === arg) || WS.models.find(x => x.id === LS.get('dmwp:lastM')) || WS.models[0];
   if (m) LS.set('dmwp:lastM', m.id);
   main().innerHTML = `<div class="row between"><h1>Model portfolios</h1><div class="row noprint"><button class="btn sm" id="mNew">+ New model</button><a class="btn sm" href="#/models/composite">◧ Composite builder</a><a class="btn sm" href="#/models/compare">Compare models</a></div></div>
   ${WS.models.length ? `<div class="row noprint" style="margin:6px 0 12px;align-items:center;flex-wrap:nowrap"><label class="small muted" style="white-space:nowrap">Model</label><select class="in" id="mPick" style="flex:1;min-width:0;max-width:560px;font-weight:600">${[...WS.models].sort((a, b) => byName(a.name, b.name)).map(x => `<option value="${esc(x.id)}" ${m && x.id === m.id ? 'selected' : ''}>${isComp(x) ? '◧ ' : ''}${esc(x.name)} (${x.holdings.length}${usedBy(x).length ? ` · in ${usedBy(x).length} composite${usedBy(x).length > 1 ? 's' : ''}` : ''})</option>`).join('')}</select></div>` : '<p class="muted small">No models yet.</p>'}
   <div id="mBody"></div>`;
   if ($('#mPick')) $('#mPick').onchange = e => nav('#/models/' + e.target.value);
-  $('#mNew').onclick = () => { const x = { id: uid(), name: 'New model', benchmark: 'SPY', rebalance: 'Q', holdings: [], notes: '' }; WS.models.push(x); saveWS(); nav('#/models/' + x.id); };
+  $('#mNew').onclick = () => { const x = { id: uid(), name: 'New model', benchmark: 'SPY', rebalance: 'Q', holdings: [], notes: '', feeFreq: FEE_DEFAULT }; WS.models.push(x); saveWS(); nav('#/models/' + x.id); };
   if (!m) return;
   $('#mBody').innerHTML = `<details class="card noprint" ${!m.holdings.length ? 'open' : ''}><summary class="row between" style="display:flex"><h2 style="margin:0">✎ Edit portfolio ▾</h2><span class="small muted">${m.holdings.length} holdings</span></summary><div style="margin-top:10px">
     <div class="grid g2"><div><label class="small muted">Name</label><input class="in" id="mName" value="${esc(m.name)}" style="width:100%"></div>
@@ -405,7 +495,7 @@ async function vModels(arg) {
     <div><label class="small muted">Rebalance</label><br><select class="in" id="mReb">${[['M', 'Monthly'], ['Q', 'Quarterly'], ['A', 'Annually'], ['N', 'Never (drift)']].map(([k, l]) => `<option value="${k}" ${m.rebalance === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div></div></div>
     <div class="row" style="margin-top:10px;gap:14px"><label class="small muted">Initial value $<br><input class="in num" id="mInit" type="number" step="1000" min="0" value="${esc(m.initial || 10000)}" style="width:130px"></label>
       <label class="small muted">Advisory fee % / yr<br><input class="in num" id="mFee" type="number" step="0.05" min="0" value="${esc(m.fee || 0)}" style="width:110px"></label>
-      <label class="small muted">Fee collection<br><select class="in" id="mFeeF">${FEE_METHODS.map(([k, l]) => `<option value="${k}" ${(m.feeFreq || 'D') === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label class="small muted">Fee collection<br><select class="in" id="mFeeF">${FEE_METHODS.map(([k, l]) => `<option value="${k}" ${(m.feeFreq || FEE_DEFAULT) === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <label class="small muted" title="Off = fees come out only on billing dates (matches Koyfin and statements). On = the current unbilled period is also deducted, so returns are fully net."><input type="checkbox" id="mFeeAcc" ${m.feeAccrue ? 'checked' : ''}> Accrue unbilled fee</label>
       <span class="tiny muted" style="align-self:flex-end;max-width:360px">Benchmark can be a ticker, a blend, or another model (e.g. <b>@Balanced 60/40 (sample)</b>). Currency: USD.</span></div>
     <div id="mEd" style="margin-top:12px"></div>
@@ -444,7 +534,7 @@ async function vModels(arg) {
     } else if (m.versions && m.versions.length) { const last = m.versions.slice().sort((a, b) => a.from < b.from ? 1 : -1)[0]; last.holdings = nh; }
     const bm = $('#mBench').value.trim(); m.name = $('#mName').value.trim() || 'Untitled'; m.benchmark = (bm.startsWith('@') ? bm : bm.toUpperCase()) || 'SPY'; if (ed.composite && m.benchmark !== before.benchmark) m.compBench = false; m.rebalance = $('#mReb').value; m.holdings = nh;
     m.initial = +$('#mInit').value || 10000; m.fee = +$('#mFee').value || 0; m.feeFreq = $('#mFeeF').value; m.feeAccrue = $('#mFeeAcc').checked;
-    logModelChange(m, before, $('#mChgNote').value.trim());
+    logModelChange(m, before, $('#mChgNote').value.trim(), !ed.composite && $('#mVerOn').checked ? $('#mVerDate').value : null);
     saveWS(); toast('Model saved'); vModels(m.id);
   };
   $$('.verDel').forEach(b => b.onclick = async () => { if (!(await sure('Remove this allocation change?'))) return; m.versions = m.versions.filter(x => x.from !== b.dataset.f); if (m.versions.length === 1) { m.holdings = m.versions[0].holdings; m.versions = []; } else m.holdings = m.versions.slice().sort((a, b) => a.from < b.from ? 1 : -1)[0].holdings; saveWS(); vModels(m.id); });
@@ -526,8 +616,9 @@ async function exposures(holdings, depth = 0) {
     const w = (+h.w || 0) / tot, t = h.t; if (!w) continue;
     if (t === 'CASH') { add(E.asset, 'Cash', w); E.erCov += w; E.yldCov += 0; E.cov.push([t, 'cash', w]); continue; }
     if (t.startsWith('@')) { const sub = modelByRef(t); if (sub && depth < 4) { merge(await exposures(sub.holdings, depth + 1), w); E.cov.push([t, 'model sleeve', w]); } continue; }
+    if (t.startsWith('#')) { const ca = assetByRef(t), k = assetKind(ca && ca.kind); add(E.asset, k[2], w); add(E.region, (ca && ca.region) || 'United States', w); if (ca && isNum(+ca.er) && ca.er !== '' && ca.er !== undefined) { E.er += +ca.er * w; } E.erCov += w; if (ca && isNum(+ca.yld)) { E.yld += (+ca.yld || 0) * w; E.yldCov += w; } E.cov.push([t, 'custom asset', w]); continue; }
     const m = metaOf(t), tp = typeOf(t);
-    if (tp === 'EQUITY') { add(E.asset, 'Stocks', w); add(E.sector, normSector(m.sector), w); const st = styleOf(t); if (st) add(E.style, st.join(' '), w); add(E.region, 'United States', w); E.erCov += w; if (isNum(m.pe)) { E.pe += m.pe * w; E.peW += w; } E.cov.push([t, 'stock', w]); continue; }
+    if (tp === 'EQUITY') { add(E.asset, 'Stocks', w); add(E.sector, normSector(m.sector), w); const st = styleOf(t); if (st) add(E.style, st.join(' '), w); add(E.region, 'United States', w); E.erCov += w; if (isNum(m.pe) && m.pe > 0) { E.pe += w / m.pe; E.peW += w; }   /* earnings yield, like the funds below, so P/E = peW / pe is harmonic */ E.cov.push([t, 'stock', w]); continue; }
     if (isNum(m.erPct)) { E.er += m.erPct * w; E.erCov += w; }
     const y = m.yield ?? m.divYield; if (isNum(y)) { E.yld += (y > 1 ? y : y * 100) * w; E.yldCov += w; }
     const A = m.assets || {};
@@ -572,6 +663,7 @@ function styleBox(S) {
 /* ---------- CSV export for any table ---------- */
 function tableCsv(tbl) { return [...tbl.rows].map(r => [...r.cells].map(c => '"' + c.innerText.replace(/\s+/g, ' ').trim().replace(/"/g, '""') + '"').join(',')).join('\n'); }
 function addCsvButtons(root, base) {
+  if (typeof TK !== 'undefined') return;   // tablekit already gives every table CSV / TSV / Copy (no second CSV button)
   $$('table.t', root).forEach((tbl, i) => {
     if (tbl.dataset.csv) return; tbl.dataset.csv = 1;
     const d = document.createElement('div'); d.className = 'noprint'; d.style.cssText = 'text-align:right;margin:0 0 4px';
@@ -592,15 +684,30 @@ function drawdownTable(bt, top = 5) {
   return out.sort((a, b) => a.depth - b.depth).slice(0, top);
 }
 function riskStats(bt, bb, rf) {
+  // a run holding a custom asset valued monthly/quarterly measures risk on monthly returns (Dec 2026 audit H7; see perfStats)
+  if ((bt.lowFreq && bt.lowFreq.length) || (bb.lowFreq && bb.lowFreq.length)) return riskStatsMonthly(bt, bb, rf);
+  // one source of truth: return, volatility, Sharpe, beta, tracking error and drawdown come from perfStats, the same
+  // numbers the Summary, chart table and reports show; this adds only what perfStats doesn't compute. Under a year,
+  // returns are NOT annualized anywhere (Dec 2026: the Risk tab showed YTD 9.95% as "+10.35% annualized").
+  const sp = perfStats(bt, bb, rf), sb = perfStats(bb, null, rf), short = !isNum(sp.ann);
   const rfD = Math.pow(1 + (rf || 0), 1 / 252) - 1, n = bt.r.length;
-  const yrs = (Date.parse(bt.dates[bt.dates.length - 1]) - Date.parse(bt.dates[0])) / 864e5 / 365.25;
-  const ann = x => Math.pow(x.val[x.val.length - 1], 1 / Math.max(yrs, 1 / 252)) - 1;
-  const aP = ann(bt), aB = ann(bb);
+  const aP = short ? sp.R : sp.ann, aB = short ? sb.R : sb.ann, rfP = short ? Math.pow(1 + (rf || 0), sp.yrs) - 1 : rf;
   const dn = Math.sqrt(bt.r.reduce((s, x) => s + Math.min(0, x - rfD) ** 2, 0) / Math.max(1, n)) * Math.sqrt(252);
-  const vol = sd(bt.r) * Math.sqrt(252), beta = cov(bt.r, bb.r) / (sd(bb.r) ** 2 || 1), corr = cov(bt.r, bb.r) / (sd(bt.r) * sd(bb.r) || 1);
   const mo = monthly(bt.r, bt.dates), moB = monthly(bb.r, bb.dates);
   const srt = mo.slice().sort((a, b) => a - b);
-  return { ann: aP, annB: aB, excess: aP - aB, vol, volB: sd(bb.r) * Math.sqrt(252), dn, sharpe: vol ? (mean(bt.r) - rfD) * 252 / vol : null, sortino: dn ? (mean(bt.r) - rfD) * 252 / dn : null, beta, corr, r2: corr * corr, alpha: aP - (rf + beta * (aB - rf)), te: sd(bt.r.map((x, i) => x - bb.r[i])) * Math.sqrt(252), var95: srt.length >= 20 ? srt[Math.floor(srt.length * .05)] : null, best: Math.max(...mo), worst: Math.min(...mo), pos: mo.filter(x => x > 0).length / (mo.length || 1), bestB: Math.max(...moB), worstB: Math.min(...moB), posB: moB.filter(x => x > 0).length / (moB.length || 1), months: mo.length };
+  return { ann: sp.ann, annB: sb.ann, R: sp.R, RB: sb.R, short, excess: aP - aB, vol: sp.vol, volB: sb.vol, dn, sharpe: sp.sharpe, sortino: dn ? (mean(bt.r) - rfD) * 252 / dn : null, beta: sp.beta, corr: sp.corr, r2: sp.corr * sp.corr, alpha: aP - (rfP + sp.beta * (aB - rfP)), te: sp.te, ir: sp.ir, mdd: sp.mdd, var95: srt.length >= 20 ? srt[Math.floor(srt.length * .05)] : null, best: mo.length ? Math.max(...mo) : null, worst: mo.length ? Math.min(...mo) : null, pos: mo.filter(x => x > 0).length / (mo.length || 1), bestB: moB.length ? Math.max(...moB) : null, worstB: moB.length ? Math.min(...moB) : null, posB: moB.filter(x => x > 0).length / (moB.length || 1), months: mo.length };
+}
+function riskStatsMonthly(bt, bb, rf) {
+  const yrs = (Date.parse(bt.dates[bt.dates.length - 1]) - Date.parse(bt.dates[0])) / 864e5 / 365.25;
+  const ann = x => Math.pow(x.val[x.val.length - 1], 1 / Math.max(yrs, 1 / 252)) - 1;
+  const P = lowPer(Math.max(bt.lowDays || 0, bb.lowDays || 0)), aP = ann(bt), aB = ann(bb), rfM = Math.pow(1 + (rf || 0), 1 / P) - 1;
+  const mo = periodRets(bt.r, bt.dates, P), moB = periodRets(bb.r, bb.dates, P), n = mo.length, k = Math.sqrt(P);
+  const dn = Math.sqrt(mo.reduce((s, x) => s + Math.min(0, x - rfM) ** 2, 0) / Math.max(1, n)) * k;
+  const vol = sd(mo) * k, volB = sd(moB) * k, beta = cov(mo, moB) / (sd(moB) ** 2 || 1), corr = cov(mo, moB) / (sd(mo) * sd(moB) || 1);
+  const srt = mo.slice().sort((a, b) => a - b);
+  return { ann: aP, annB: aB, excess: aP - aB, vol, volB, dn, sharpe: vol ? (mean(mo) - rfM) * P / vol : null, sortino: dn ? (mean(mo) - rfM) * P / dn : null, beta, corr, r2: corr * corr,
+    alpha: aP - (rf + beta * (aB - rf)), te: sd(mo.map((x, i) => x - moB[i])) * k, var95: srt.length >= 20 ? srt[Math.floor(srt.length * .05)] : null,
+    best: Math.max(...mo), worst: Math.min(...mo), pos: mo.filter(x => x > 0).length / (mo.length || 1), bestB: Math.max(...moB), worstB: Math.min(...moB), posB: moB.filter(x => x > 0).length / (moB.length || 1), months: mo.length, freq: PER_NAME[P] };
 }
 function monthMatrix(bt) {
   const M = {}; let k = null, acc = 1;
@@ -638,7 +745,10 @@ async function analyzeLegacy(m, tabOverride) {
   if (r.error) { out.innerHTML = `<p class="muted">${esc(r.error)}</p>`; return; }
   const limitNote = historyNotice(r.al, r.i0, [m]) + (m.versions && m.versions.length > 1 ? `<div class="notice">Allocation history: ${m.versions.slice().sort((a, b) => a.from < b.from ? -1 : 1).map(v => `<b>${esc(v.from === '0000' || v.from < '1901' ? 'start' : v.from)}</b> ${esc(v.holdings.map(h => h.t + ' ' + h.w).join(', '))}`).join(' → ')}</div>` : '');
   setTimeout(() => wireProxy(out, [m], () => analyze(m)), 0);
-  const miss = r.al.missing.length ? `<div class="notice warn">No price data for ${esc(r.al.missing.join(', '))} — left out of the calculation; remaining weights are scaled to 100%.</div>` : '';
+  const stl = r.al.stale || [], stT = new Set(stl.map(x => x.t)), noData = r.al.missing.filter(t => !stT.has(t));
+  const miss = (noData.length ? `<div class="notice warn">No price data for ${esc(noData.join(', '))} — left out of the calculation; remaining weights are scaled to 100%.</div>` : '')
+    + ((r.al.lag || []).length ? `<div class="notice">Figures run through ${esc(r.al.dates[r.al.dates.length - 1])}, the latest date every holding has: ${esc(r.al.lag.join(', '))} ${r.al.lag.length > 1 ? 'publish' : 'publishes'} a day after ETFs.</div>` : '')
+    + (stl.length ? `<div class="notice warn">Prices stopped updating for ${esc(stl.map(x => `${x.t} (last ${x.last})`).join(', '))} — a renamed, merged or closed fund? Left out of the calculation; remaining weights are scaled to 100%. Replace the ticker in the model.</div>` : '');
   const init = +m.initial || 10000, feeTxt = m.fee ? `net of a ${(+m.fee).toFixed(2)}% advisory fee` : 'no advisory fee';
   const disclaim = `<p class="tiny muted">Hypothetical, back-tested performance using fund total returns (fund expenses are inside fund prices); ${feeTxt}; no trading costs or taxes. Not indicative of future results.</p>`;
   const ddOf = bt => { let pk = 1; return bt.val.map(v => { pk = Math.max(pk, v); return v / pk - 1; }); };
@@ -689,7 +799,7 @@ async function analyzeLegacy(m, tabOverride) {
     } else $('#mRoll').innerHTML = '<p class="muted small" style="padding:20px">Pick a period longer than 1 year to see rolling returns.</p>';
   } else if (tab === 'Risk') {
     const k = riskStats(r.bt, r.bb, r.rf), kb = riskStats(r.bb, r.bb, r.rf);
-    const R = [['Annualized return', k.ann, kb.ann, 'pct'], ['Excess return vs benchmark (ann.)', k.excess, null, 'pct'], ['Volatility', k.vol, kb.vol, 'pctu'], ['Downside deviation', k.dn, kb.dn, 'pctu'], ['Sharpe ratio', k.sharpe, kb.sharpe, 'x'], ['Sortino ratio', k.sortino, kb.sortino, 'x'], ['Beta', k.beta, 1, 'x'], ['Alpha (Jensen, ann.)', k.alpha, 0, 'pct'], ['R²', k.r2, 1, 'x'], ['Tracking error', k.te, null, 'pctu'], ['Information ratio', r.sp.ir, null, 'x'], ['Max drawdown', r.sp.mdd, r.sb.mdd, 'pct'], ['Monthly VaR (95%, historical)', k.var95, kb.var95, 'pct'], ['Best month', k.best, k.bestB, 'pct'], ['Worst month', k.worst, k.worstB, 'pct'], ['Positive months', k.pos, k.posB, 'pct0']];
+    const R = [...(k.short ? [['Total return (under 1 yr, not annualized)', k.R, kb.R, 'pct'], ['Excess return vs benchmark (period)', k.excess, null, 'pct']] : [['Annualized return', k.ann, kb.ann, 'pct'], ['Excess return vs benchmark (ann.)', k.excess, null, 'pct']]), ['Volatility', k.vol, kb.vol, 'pctu'], ['Downside deviation', k.dn, kb.dn, 'pctu'], ['Sharpe ratio', k.sharpe, kb.sharpe, 'x'], ['Sortino ratio', k.sortino, kb.sortino, 'x'], ['Beta', k.beta, 1, 'x'], [k.short ? 'Alpha (Jensen, over the period)' : 'Alpha (Jensen, ann.)', k.alpha, 0, 'pct'], ['R²', k.r2, 1, 'x'], ['Tracking error', k.te, null, 'pctu'], ['Information ratio', r.sp.ir, null, 'x'], ['Max drawdown', r.sp.mdd, r.sb.mdd, 'pct'], ['Monthly VaR (95%, historical)', k.var95, kb.var95, 'pct'], ['Best month', k.best, k.bestB, 'pct'], ['Worst month', k.worst, k.worstB, 'pct'], ['Positive months', k.pos, k.posB, 'pct0']];
     const f = (v, t) => !isNum(v) ? '—' : t === 'pct' ? fmt.pct(v) : t === 'pctu' ? fmt.pct(v, 2, false) : t === 'pct0' ? (v * 100).toFixed(0) + '%' : v.toFixed(2);
     const dd = drawdownTable(r.bt), ddB = drawdownTable(r.bb, 3);
     out.innerHTML = `${miss}${limitNote}<div class="grid g2"><div class="tbl-wrap"><table class="t"><tr><th class="l">Risk statistic</th><th>Model</th><th>Benchmark</th></tr>${R.map(([l, a, b, t]) => `<tr><td class="txt l">${esc(l)}</td><td><b>${f(a, t)}</b></td><td class="muted">${b === null ? '' : f(b, t)}</td></tr>`).join('')}</table><p class="tiny muted">Risk-free rate: ${esc(r.rfSrc)}. ${k.months} months · ${span}.</p></div>
@@ -756,6 +866,7 @@ async function holdingsMatrix(m, out) {
     for (const h of holdings) {
       const w = mult * (+h.w || 0) / tot, t = h.t; if (!w) continue;
       if (t.startsWith('@')) { const s = modelByRef(t); if (s && depth < 4) { cover.push([t, 'model sleeve', w]); await walk(s.holdings, w, t.slice(1), depth + 1); } continue; }
+      if (t.startsWith('#')) { agg[t] = agg[t] || { tk: t, nm: nameOf(t), d: 0, i: 0, by: {}, custom: true }; via ? (agg[t].i += w, agg[t].by[via] = (agg[t].by[via] || 0) + w) : agg[t].d += w; if (!via) cover.push([t, 'custom asset', w]); continue; }
       if (t === 'CASH') { agg.CASH = agg.CASH || { tk: 'CASH', nm: 'Cash', d: 0, i: 0, by: {} }; via ? agg.CASH.i += w : agg.CASH.d += w; continue; }
       if (typeOf(t) === 'EQUITY') { agg[t] = agg[t] || { tk: t, nm: nameOf(t), d: 0, i: 0, by: {} }; if (via) { agg[t].i += w; agg[t].by[via] = (agg[t].by[via] || 0) + w; } else agg[t].d += w; if (!via) cover.push([t, 'stock', w]); continue; }
       const fh = await holdingsOf(t); fundH[t] = fh;
@@ -769,28 +880,34 @@ async function holdingsMatrix(m, out) {
   out._rows = rows;
   const funds = Object.keys(fundH).filter(t => fundH[t]);
   const ov = (A, B) => { const a = Object.fromEntries(fundH[A].holdings.map(x => [x.tk || x.k, x.w])); return fundH[B].holdings.reduce((s, x) => s + Math.min(a[x.tk || x.k] || 0, x.w), 0); };
-  out.innerHTML = `<p class="small muted">${rows.length} underlying positions found · top 10 = <b class="num">${fmt.w(top10 * 100, 1)}</b> of the model.</p>
+  const real = WS.models.some(x => x.id === m.id);
+  out.innerHTML = `${real ? `<div class="row" style="margin-bottom:8px"><button class="btn sm pri" data-topwl>⭐ Watchlist: top stocks (50% of stocks)</button><a class="btn sm" href="#/models/topstocks/${m.id}">📈 Top stocks over time</a><a class="btn sm" href="#/models/cheaper/${m.id}">💲 Cheapest mix with less overlap</a></div>` : ''}<p class="small muted">${rows.length} underlying positions found · top 10 = <b class="num">${fmt.w(top10 * 100, 1)}</b> of the model.</p>
     <div class="tbl-wrap"><table class="t"><tr><th class="l">#</th><th class="l">Holding</th><th>Direct</th><th>Indirect</th><th>Total</th><th class="l">Held via</th></tr>${top.map((x, i) => `<tr><td class="muted">${i + 1}</td><td class="l">${x.tk ? tkLink(x.tk) : ''}<span class="nm">${esc(x.nm)}</span></td><td>${x.d ? fmt.w(x.d * 100) : ''}</td><td>${x.i ? fmt.w(x.i * 100) : ''}</td><td><b>${fmt.w(x.tot * 100)}</b></td><td class="txt small muted l" style="white-space:normal;min-width:160px">${Object.entries(x.by).sort((a, b) => b[1] - a[1]).map(([f, v]) => `${esc(f)} ${(v * 100).toFixed(2)}`).join(', ')}</td></tr>`).join('')}</table></div>
     <div class="grid g2" style="margin-top:14px"><div><h3>Data coverage</h3><table class="t small">${cover.map(([t, c, w]) => `<tr><td>${esc(t)}</td><td class="txt l">${esc(c)}</td><td>${fmt.w(w * 100, 1)}</td></tr>`).join('')}</table></div>
     ${funds.length > 1 ? `<div><h3>Fund overlap</h3><div class="tbl-wrap"><table class="t"><tr><th class="l"></th>${funds.map(f => `<th>${esc(f)}</th>`).join('')}</tr>${funds.map(a => `<tr><td>${tkLink(a)}</td>${funds.map(b => { if (a === b) return '<td class="muted">—</td>'; const v = ov(a, b); return `<td><span class="heat" style="background:rgba(212,175,55,${Math.min(1, v / 80) * .7})">${v.toFixed(0)}%</span></td>`; }).join('')}</tr>`).join('')}</table></div><p class="tiny muted">Overlap = sum of the smaller weight of each stock held by both funds; a minimum where a fund reports top holdings only.</p></div>` : ''}</div>`;
+  const tb = out.querySelector('[data-topwl]'); if (tb) tb.onclick = async () => { const wl = await topStockButton(m, { mode: 'cum', v: 50 }); if (wl && await sure(`Open the watchlist "${wl.name}" now?`)) nav('#/watch'); };
 }
 
 async function vCompare() {
   const sel = LS.get('dmwp:cmpSel', WS.models.slice(0, 3).map(m => m.id));
   const per = LS.get('dmwp:mper', '1Y');
-  main().innerHTML = `<div class="row between"><h1>Compare models</h1><a class="btn sm" href="#/models">← Models</a></div>
+  main().innerHTML = `<div class="row between"><h1>Compare models</h1><div class="row"><a class="btn pri sm" id="cRep" href="#/report/compare" title="Side-by-side report of the selected models: stats, holdings differences, exposures, risk">📄 Click Report</a><a class="btn sm" href="#/models">← Models</a></div></div>
   <div class="card"><div class="row" style="margin-bottom:8px">${modelsSorted().map(m => `<span class="chip ${sel.includes(m.id) ? 'on' : ''}" data-id="${m.id}">${esc(m.name)}</span>`).join('')}</div>
   <div class="seg" id="cPer">${PERIODS.map(([l]) => `<button class="${l === per ? 'on' : ''}">${l}</button>`).join('')}</div></div>
-  <div class="card chartcard"><div id="cLeg"></div><div id="cChart" style="height:360px"></div></div><div class="card"><div class="tbl-wrap" id="cTbl"></div></div>`;
+  <div class="card chartcard"><div id="cLeg"></div><div id="cChart" style="height:360px"></div></div><div class="card"><div class="tbl-wrap" id="cTbl"></div></div><div id="cLive"></div>`;
   $$('.chip[data-id]').forEach(c => c.onclick = () => { const s = new Set(sel); s.has(c.dataset.id) ? s.delete(c.dataset.id) : s.add(c.dataset.id); LS.set('dmwp:cmpSel', [...s]); vCompare(); });
   $$('#cPer button').forEach(b => b.onclick = () => { LS.set('dmwp:mper', b.textContent); vCompare(); });
   const models = WS.models.filter(m => sel.includes(m.id) && m.holdings.length);
-  if (!models.length) return;
+  $('#cRep').onclick = e => { if (models.length < 2) { e.preventDefault(); toast('Select at least two models to build a comparison report'); } };
+  if (!models.length) { cmpLive($('#cLive'), []); return; }
   // common window: run all tickers together so every model starts on the same day
-  const all = [...new Set(models.flatMap(m => m.holdings.map(h => h.t)))];
-  const al = await alignSeries(all, proxiesOf(models)); const i1 = al.dates.length - 1, i0 = periodStart(al.dates, perVal(per));
-  const { rf } = await riskFree(al, i0, i1);
-  const res = models.map(m => { const tg = {}; m.holdings.forEach(h => tg[h.t] = (tg[h.t] || 0) + h.w); const bt = backtest(tg, al, i0, i1, m.rebalance || 'Q'); return { m, bt, s: perfStats(bt, null, rf) }; });
+  // the same engine as the model page, the what-if table and the comparison report: one continuous run per model with
+  // its own schedule, rebalancing and advisory fee, cut to the period (Dec 2026: this chart ran gross of fees from the
+  // window start, so a 100/0 model YTD read 11.06% here and 9.95% everywhere else)
+  const RM = await runModels(models, perVal(per));
+  if (RM.error) { $('#cTbl').innerHTML = `<p class="muted">${esc(RM.error)}</p>`; return; }
+  const al = RM.al, i0 = RM.i0;
+  const res = RM.runs.map(x => ({ m: x.m, bt: x.bt, s: x.sp }));
   const colors = ['#00205B', '#D4AF37', '#2E8B8B', '#B5562B', '#7A5AA6', '#5C8A2E'];
   const cch = new Chart($('#cChart'));
   const drawC = () => {
@@ -799,8 +916,9 @@ async function vCompare() {
     cch.set({ log: true, bg: '#FFFFFF', x: res[0].bt.dates, series: res.map((r, k) => ({ name: r.m.name, y: r.bt.val.map(v => v * 10000), type: 'line', color: items[k].color })), yfmt: usdK });
   };
   drawC();
-  $('#cTbl').innerHTML = `<table class="t"><tr><th class="l">Model</th><th>Total</th><th>Annualized</th><th>Volatility</th><th>Sharpe</th><th>Max DD</th></tr>${res.map(r => `<tr><td class="txt">${esc(r.m.name)}</td><td class="${cls(r.s.R)}">${fmt.pct(r.s.R)}</td><td>${fmt.pct(r.s.ann)}</td><td>${fmt.pct(r.s.vol)}</td><td>${fmt.x(r.s.sharpe)}</td><td class="down">${fmt.pct(r.s.mdd)}</td></tr>`).join('')}</table>
-  <p class="tiny muted">All models start ${esc(al.dates[i0])}${al.limiter && i0 === 0 ? ` (limited by ${esc(al.limiter)})` : ''}. Hypothetical back-test.</p>`;
+  $('#cTbl').innerHTML = `<table class="t"><tr><th class="l">Model</th><th>Total</th><th>Annualized</th><th>Volatility</th><th>Sharpe</th><th>Max DD</th></tr>${res.map(r => `<tr><td class="txt">${esc(r.m.name)}</td><td class="${cls(r.s.R)}">${fmt.pct(r.s.R)}</td><td>${isNum(r.s.ann) ? fmt.pct(r.s.ann) : '<span class="muted">n/a (under 1 yr)</span>'}</td><td>${fmt.pct(r.s.vol, 2, false)}</td><td>${fmt.x(r.s.sharpe)}</td><td class="down">${fmt.pct(r.s.mdd)}</td></tr>`).join('')}</table>
+  <p class="tiny muted">All models start ${esc(al.dates[i0])}${al.limiter && i0 === 0 ? ` (limited by ${esc(al.limiter)})` : ''}. Hypothetical back-test, after each model's advisory fee.</p>`;
+  cmpLive($('#cLive'), sel.map(id => models.find(m => m.id === id)).filter(Boolean));
 }
 
 /* ---------- Test changes: current model vs an editable proposal, side by side ---------- */
@@ -945,7 +1063,7 @@ async function vBonds(c) {
   <p class="tiny muted" style="margin-top:6px">Looks up the security's terms (OpenFIGI, TreasuryDirect) and, for Treasuries, an estimated price from today's yield curve. Free sources don't publish corporate, muni or CD prices — enter the price from your trading screen and the calculator does the rest.</p></div>
   <div id="bOut"></div>`;
   const go = () => { const v = $('#bIn').value.toUpperCase().trim(); if (v) nav('#/bonds/' + encodeURIComponent(v)); };
-  $('#bGo').onclick = go; $('#bIn').onkeydown = e => e.key === 'Enter' && go();
+  $('#bGo').onclick = go; $('#bIn').onkeydown = e => { if (e.key === 'Enter') go(); };
   $('#bManual').onclick = () => bondCalc($('#bOut'), {});
   if (!c) return;
   const out = $('#bOut');
@@ -964,7 +1082,7 @@ async function vBonds(c) {
     if (!b) { out.innerHTML = '<div class="notice warn">Still waiting — check the repo\'s Actions tab.</div>'; return; }
   }
   if (!b.ok) { out.innerHTML = `<div class="notice warn">${esc(b.msg || 'Not found.')} You can enter the terms yourself below.</div><div id="bCalc"></div>`; return bondCalc($('#bCalc'), {}); }
-  if (b.sector === 'Equity') { out.innerHTML = `<div class="notice">${esc(c)} is <b>${esc(b.name)}</b> (${esc(b.type)}). <a href="#/chart/${encodeURIComponent(b.ticker)}">Open ${esc(b.ticker)} →</a></div>`; return; }
+  if (b.sector === 'Equity') { out.innerHTML = `<div class="notice">${esc(c)} is <b>${esc(b.name)}</b> (${esc(b.type)}). <a href="${openHref(b.ticker)}">Open ${esc(b.ticker)} →</a></div>`; return; }
   const matured = b.yearsToMaturity !== undefined && b.yearsToMaturity <= 0;
   out.innerHTML = `<div class="card"><h2>${esc(b.name || c)}</h2><div class="kv">${[['CUSIP', esc(c)], ['Description', esc(b.ticker || '—')], ['Type', esc([b.sector, b.type, b.term].filter(Boolean).join(' · '))], ['Coupon', isNum(b.coupon) ? b.coupon.toFixed(3) + '%' : '—'], ['Maturity', esc(b.maturity || '—') + (matured ? ' <span class="badge b-EXIT">matured</span>' : '')], ['Years to maturity', isNum(b.yearsToMaturity) && !matured ? b.yearsToMaturity.toFixed(2) : '—'], ['Issue date', esc(b.issueDate || '—')], ['Auction yield', b.auctionYield ? esc(b.auctionYield) + '%' : '—'], ['Treasury yield at this maturity', isNum(b.curveYield) ? b.curveYield.toFixed(2) + '% <span class="tiny muted">' + esc(b.curveDate) + '</span>' : '—'], ['Est. price (Treasury curve)', isNum(b.modelPrice) ? b.modelPrice.toFixed(3) : '—']].map(([k, v]) => `<div>${k}<b>${v}</b></div>`).join('')}</div>
     <p class="tiny muted" style="margin-top:8px">Sources: OpenFIGI${b.treasury ? ', TreasuryDirect' : ''}, FRED. ${b.treasury ? 'Estimated price discounts the bond at the interpolated Treasury yield; actual quotes differ slightly.' : 'For a corporate or muni, the yield above is the Treasury benchmark — spread = your YTM minus it.'} Looked up ${esc((b.at || '').slice(0, 10))}.</p></div><div id="bCalc"></div>`;
@@ -1002,11 +1120,236 @@ function bondCalc(el, o) {
 
 /* ---------- Branded model report (print / save as PDF) ---------- */
 const REPORT_SECTIONS = [['stats', 'Key statistics'], ['growth', 'Growth chart'], ['alloc', 'Allocation'], ['calendar', 'Calendar-year returns'], ['asset', 'Asset allocation'], ['sector', 'Sector exposure'], ['top', 'Top underlying holdings'], ['risk', 'Risk statistics'], ['stress', 'Stress tests'], ['disc', 'Disclosures']];
-const DEFAULT_DISC = 'This report is for informational purposes only and is not an offer or solicitation to buy or sell any security. Performance shown is hypothetical and back-tested, based on the total returns of the funds held at the model weights shown, rebalanced as stated, and does not reflect actual trading, taxes or transaction costs. Fund expense ratios are reflected in fund returns; an advisory fee is deducted only if stated. Back-tested results have inherent limitations and are not indicative of future results. Investing involves risk, including possible loss of principal. Benchmark indices and ETFs are shown for comparison only. Data sources: fund sponsors, Tiingo, Yahoo Finance, FRED. Please consult your financial advisor regarding your individual situation.';
+/* The old default disclosure named sources the robot no longer uses for these numbers; drop that sentence from saved
+   text (the real sources are listed from the data under the disclosures, see dataSourcesNote). */
+const discText = t => String(t || '').replace(/\s*Data sources: fund sponsors, Tiingo, Yahoo Finance, FRED\./, '');
+/* "Data sources" line built from the files this report actually used: price file src, holdings file source, meta src. */
+/* Fixed disclosure block on every printed report (not editable in the report settings): what the tool is and is
+   not, how hypothetical performance was built, the benchmark, fee billing, and any automatic data corrections that
+   touched the funds in the report (from data/status/adjfix.json, written by the data robot). */
+const REPORT_BANNER = 'Internal use only · Not for redistribution';
+/* Stand-in (proxy) disclosure with the actual share of the report window that rests on stand-ins (Dec 2026 audit H10:
+   the old wording said stand-ins only touch old stress windows, while 13% of a 5-year window and half of a Max window
+   could be stand-in history). Also names ticker histories that are really an earlier, different security. */
+const LINEAGE = { SMH: ['2011-12-20', 'SMH before Dec 20, 2011 is the earlier Semiconductor HOLDRS trust, a different fixed basket of about 20 stocks'] };
+function standinShare(bt, spliced) {
+  const S = (spliced || []).filter(x => bt.wd && bt.wd[x.t]); const n = bt.dates.length - 1; if (!S.length || n < 1) return 0;
+  let tot = 0; for (let i = 0; i < n; i++) for (const x of S) if (bt.dates[i] < x.until) tot += bt.wd[x.t][i] || 0;
+  return tot / n;
+}
+function standinText(runs, al, tickers) {
+  const used = (al.spliced || []).filter(x => runs.some(r => r.bt.wd && r.bt.wd[x.t] && r.bt.dates[0] < x.until));
+  const d0 = runs[0].bt.dates[0], d1 = runs[0].bt.dates[runs[0].bt.dates.length - 1];
+  const lin = Object.entries(LINEAGE).filter(([t, [until]]) => tickers.includes(t) && d0 < until).map(([, [, txt]]) => txt);
+  let out = '';
+  if (used.length) {
+    const sh = runs.map(r => [r.name, standinShare(r.bt, al.spliced)]).filter(([, v]) => v > 0.0005);
+    out = `Before a fund's first trading day, its returns come from a stand-in fund chosen in the model editor, joined at the fund's first price: ${used.map(x => `${x.t} → ${x.proxy} (before ${x.until})`).join(', ')}. Over this report's period (${d0} to ${d1}), stand-ins carried ${sh.map(([n, v]) => `${(v * 100).toFixed(1)}% of ${n}'s value on average`).join('; ')}: that part of the history shown is the stand-in fund's, not the holding's.`;
+  }
+  if (lin.length) out += (out ? ' ' : '') + lin.join('. ') + '.';
+  return out;
+}
+async function reportAboutHTML(tickers, o = {}) {
+  let fx = {}; try { fx = await getJSON('data/status/adjfix.json') || {}; } catch (e) { fx = {}; }
+  const fixes = [...new Set(tickers)].filter(t => fx[t] && fx[t].length).map(t => `${t}: ${fx[t].join('; ')}`);   // every correction (audit L3: only the last 3 were listed)
+  const P = (h, b) => `<p class="small" style="line-height:1.5;margin:6px 0"><b>${h}.</b> ${b}</p>`;
+  return P('About this report', 'Made with Research Terminal, a personal research tool, using sources believed to be accurate but not guaranteed. For personal research. Not for redistribution.')
+    + P('Hypothetical performance', 'All returns, risk figures, stress tests and charts are hypothetical back-tests: each model is run at its stated weights using the funds\' historical total returns. The results are computed with hindsight, do not reflect actual trading, cash flows, taxes or transaction costs, and the models did not exist in their current form for most or all of the period shown. Under the SEC Marketing Rule (206(4)-1), hypothetical performance may only be shown to audiences with the resources to understand its risks and limitations, with these disclosures. Past performance, actual or hypothetical, does not guarantee future results.')
+    + (o.bench ? P('Benchmark', esc(o.bench)) : '')
+    + (o.fee ? P('Advisory fee', esc(o.fee)) : '')
+    + (o.standins ? P('Stand-in funds', esc(o.standins)) : '')
+    + P('Data', 'Prices, dividends, fund holdings and fund data come from third-party feeds (' + feed('primarily Financial Modeling Prep', 'Tiingo and Yahoo Finance') + ') and can contain errors or lag the fund sponsor. Automatic checks correct the adjusted prices: a distribution the vendor put on the wrong day is moved to the day the price fell, one the price and payment records do not support is removed, a payout recorded twice is counted once, and mutual funds sourced from Tiingo are rebuilt from NAV plus their recorded distributions.' + (fixes.length ? ' Corrections applied to funds in this report: ' + esc(fixes.join(' · ')) + '.' : '') + ' Check important figures against the fund sponsor before relying on them.');
+}
+async function dataSourcesNote(tickers, withHoldings = true) {
+  const ts = [...new Set(tickers.filter(t => t && !t.startsWith('@') && t !== 'CASH'))];
+  const P = {}, Hs = {}, M = {}, add = (o, k, t) => (o[k] = o[k] || []).push(t);
+  const norm = x => !x ? 'unknown' : /^fmp/i.test(x) ? 'FMP' : /tiingo/i.test(x) ? 'Tiingo' : /yahoo|yf/i.test(x) ? 'Yahoo Finance' : /top10/i.test(x) ? 'Yahoo Finance (top 10 only)' : x;
+  for (const t of ts) {
+    const s = await prices(t); add(P, norm(s && s.src), t);
+    if (metaOf(t).erNet != null || metaOf(t).src) add(M, norm(metaOf(t).src), t);
+    if (withHoldings && !t.startsWith('^')) { const h = await holdingsOf(t); if (h) add(Hs, norm(h.source), t); }
+  }
+  const rf = await prices('^IRX');
+  const part = (label, o) => { const ks = Object.keys(o).sort((a, b) => (b === 'FMP') - (a === 'FMP') || o[b].length - o[a].length); if (!ks.length) return ''; const n = ks.reduce((a, k) => a + o[k].length, 0);
+    return `${label}: ` + ks.map(k => k === 'FMP' && ks.length === 1 ? 'FMP (all ' + n + ')' : `${k} (${o[k].length > 4 ? o[k].length + ' of ' + n : o[k].join(', ')})`).join('; '); };
+  const cap = x => x ? x[0].toUpperCase() + x.slice(1) : x;
+  const bits = [part('daily prices and dividend-adjusted total returns', P), part('fund holdings', Hs), part('expense ratios and fund data', M), rf ? `risk-free rate: 13-week Treasury bill (^IRX, ${norm(rf.src)})` : ''].filter(Boolean).map(cap);
+  return 'Data sources: ' + feed('Financial Modeling Prep (FMP) is the primary source. ', '') + bits.join('. ') + '.';
+}
+/* Print a report at full page width: lay it out at the printable width (Letter, 0.45 in margins), redraw its charts
+   at that width, print, then restore. Also runs on the browser's own print command (beforeprint). */
+const RPRINT_W = 730;
+/* Printing paginates the report itself instead of trusting the browser: Safari (iPhone, iPad, Mac) neither repeats
+   table headers on new pages nor keeps rows whole, so the report is cut into page-sized pieces here. A copy of the
+   report is laid out at the printable width with print type sizes, every block and table row is measured, and the
+   copy is rebuilt as explicit pages (each ends in a forced page break). Rules:
+   - a section title never sits alone at the bottom of a page: it moves with its first chart or first rows;
+   - tables split only between rows, and every continuation page repeats "Section (continued)" and the column headers;
+   - a table's notes stay with at least its last rows (no note alone at the top of a page);
+   - charts and other blocks are never split.
+   RPAGE_H (CSS px of content per page at RPRINT_W) leaves room for Safari, which scales the page slightly and prints
+   its own header/footer; Chrome fits ~970. The on-screen report is untouched; the copy is removed after printing. */
+const RPAGE_H = 860, RPAGE_MAX = 870;
+function reportPaginate(doc, PH = RPAGE_H) {
+  const src = doc.cloneNode(true);
+  src.classList.add('rpclone'); src.removeAttribute('id'); src.querySelectorAll('[id]').forEach(e => e.removeAttribute('id'));
+  src.querySelectorAll('.tkbar,.fsbtn,.noprint').forEach(e => e.remove());
+  const oc = [...doc.querySelectorAll('canvas')], cc = [...src.querySelectorAll('canvas')];
+  cc.forEach((c, k) => { const o = oc[k]; if (!o) return; const img = new Image(), cs = getComputedStyle(o);
+    try { img.src = o.toDataURL('image/png'); } catch (e) {}
+    img.style.cssText = `width:${o.offsetWidth}px;height:${o.offsetHeight}px;display:block;` + (cs.position === 'absolute' ? `position:absolute;left:${cs.left};top:${cs.top}` : '');
+    c.replaceWith(img); });
+  src.style.width = RPRINT_W + 'px'; doc.after(src);
+  // a table wider than the page (a comparison of many models, with a change column for each) prints with smaller type
+  // and tighter cells, and as a last resort scaled down, instead of losing its right-hand columns
+  src.querySelectorAll('table.t').forEach(t => {
+    const box = () => Math.min(RPRINT_W, (t.closest('.tbl-wrap') || t.parentElement || src).clientWidth || RPRINT_W);
+    if (t.scrollWidth <= box() + 1) return;
+    const cells = [...t.querySelectorAll('th,td')]; let fs = parseFloat(getComputedStyle(cells[0] || t).fontSize) || 10, n = 0;
+    cells.forEach(c => { c.style.paddingLeft = c.style.paddingRight = '3px'; });
+    while (t.scrollWidth > box() + 1 && fs > 6.5 && n++ < 16) { fs -= 0.5; cells.forEach(c => { c.style.fontSize = fs + 'px'; }); }
+    if (t.scrollWidth > box() + 1) t.style.zoom = String(Math.max(0.5, box() / t.scrollWidth));
+  });
+  const mv = el => { const cs = getComputedStyle(el); return (parseFloat(cs.marginTop) || 0) + (parseFloat(cs.marginBottom) || 0); };
+  const hOf = el => el.getBoundingClientRect().height + mv(el);
+  const isHeadRow = r => r.cells.length && [...r.cells].every(c => c.tagName === 'TH');
+  // 1. flatten into sections and atoms (with the chain of wrappers each atom lives in)
+  const items = [];
+  const atomize = (el, anc, out) => {
+    for (const ch of [...el.children]) {
+      const tbl = ch.matches('table.t') ? ch : ch.matches('.tbl-wrap') ? ch.querySelector(':scope > table.t') : null;
+      if (tbl) {
+        const rows = [...tbl.rows], head = []; for (const r of rows) { if (isHeadRow(r) && head.length === rows.indexOf(r)) head.push(r); else break; }
+        const body = rows.slice(head.length), rh = body.map(r => r.getBoundingClientRect().height), hh = head.reduce((a, r) => a + r.getBoundingClientRect().height, 0);
+        const tot = hOf(ch); out.push({ type: 'table', node: ch, tbl, anc, head, body, rh, hh, extra: Math.max(0, tot - hh - rh.reduce((a, x) => a + x, 0)) });
+      } else if (ch.querySelector('table.t') && !ch.matches('.rchart,.grid,.g2,.kv') && getComputedStyle(ch).display === 'block') atomize(ch, [...anc, ch], out);
+      else if (ch.offsetHeight || ch.matches('h2,h3,h4,p')) out.push({ type: ch.matches('h1,h2,h3,h4') ? 'head' : ch.matches('p') ? 'text' : 'block', node: ch, anc, h: hOf(ch) });
+    }
+  };
+  const walk = (el, anc) => {
+    for (const ch of [...el.children]) {
+      if (ch.matches('section.rsec')) { const atoms = []; atomize(ch, [...anc, ch], atoms); items.push({ sec: ch, anc, atoms, h2: ch.querySelector(':scope > h2'), mt: parseFloat(getComputedStyle(ch).marginTop) || 0 }); }
+      else if (ch.querySelector('section.rsec')) walk(ch, [...anc, ch]);
+      else items.push({ sec: null, anc, atoms: [{ type: 'block', node: ch, anc, h: hOf(ch) }], mt: 0 });
+    }
+  };
+  walk(src, []);
+  // 2. units: pieces that must stay together on one page
+  const unitsOf = it => {
+    const U = []; let pend = [], prev = null;
+    const push = (parts, h) => { U.push({ parts: [...pend.map(a => ({ a })), ...parts], h: h + pend.reduce((s, a) => s + a.h, 0) }); pend = []; };
+    for (const a of it.atoms) {
+      if (a.type === 'head') pend.push(a);
+      else if (a.type === 'text') { if (prev && (prev.type === 'table' || prev.type === 'block') && U.length && !pend.length) { const u = U[U.length - 1]; u.parts.push({ a }); u.h += a.h; } else pend.push(a); }
+      else if (a.type === 'block') push([{ a }], a.h);
+      else {
+        const n = a.body.length, sum = (f, t) => a.rh.slice(f, t).reduce((s, x) => s + x, 0);
+        const whole = n <= 6 || a.hh + a.extra + sum(0, n) <= PH * 0.3, k1 = whole ? n : Math.min(3, n);   // short tables never split
+        push([{ a, from: 0, to: k1 }], a.hh + a.extra + sum(0, k1));
+        const lastFrom = Math.max(k1, n - 3);
+        for (let r = k1; r < lastFrom; r++) U.push({ parts: [{ a, from: r, to: r + 1 }], h: a.rh[r] });
+        if (lastFrom < n) U.push({ parts: [{ a, from: lastFrom, to: n }], h: sum(lastFrom, n) });
+      }
+      prev = a;
+    }
+    if (pend.length) push([], 0);
+    return U;
+  };
+  // 3. lay the units onto pages
+  const pages = []; let page, map, tmap, y = 0;
+  const newPage = () => { page = document.createElement('div'); page.className = 'rpage'; pages.push(page); map = new Map(); tmap = new Map(); y = 0; };
+  const ensure = anc => { let par = page; for (const a of anc) { if (!map.has(a)) { const c = a.cloneNode(false); par.appendChild(c); map.set(a, c); } par = map.get(a); } return par; };
+  const emit = p => {
+    const a = p.a;
+    if (a.type !== 'table') { ensure(a.anc).appendChild(a.node); return; }
+    let t = tmap.get(a);
+    if (!t) {
+      const par = ensure(a.anc), wrap = a.node === a.tbl ? null : a.node.cloneNode(false), tb = a.tbl.cloneNode(false), body = document.createElement('tbody');
+      tb.appendChild(body); (wrap ? (wrap.appendChild(tb), par.appendChild(wrap)) : par.appendChild(tb));
+      a.head.forEach(r => body.appendChild(p.from === 0 && !a._started ? r : r.cloneNode(true)));
+      t = { body }; tmap.set(a, t); a._started = true;
+    }
+    for (let r = p.from; r < p.to; r++) t.body.appendChild(a.body[r]);
+  };
+  newPage();
+  for (const it of items) {
+    let U = it.sec ? unitsOf(it) : [{ parts: [{ a: it.atoms[0] }], h: it.atoms[0].h }];
+    const tot = U.reduce((x, u) => x + u.h, 0);
+    if (U.length > 1 && tot <= PH * (it.sec && it.sec.querySelector('.rchart') ? 0.8 : 0.4)) U = [{ parts: U.flatMap(u => u.parts), h: tot }];   // small sections, and a chart with its table, stay on one page
+    U.forEach((u, j) => {
+      let h = u.h + (j === 0 && y > 0 ? it.mt : 0);
+      if (y + h > PH && y > 0) {
+        newPage(); h = u.h;
+        if (j > 0 && it.h2) { const c = it.h2.cloneNode(true); c.insertAdjacentHTML('beforeend', ' <span style="font-weight:400;text-transform:none;letter-spacing:0;color:#5B6474">(continued)</span>'); c.style.marginTop = '0'; ensure([...it.anc, it.sec]).appendChild(c); y += hOf(it.h2); }
+        const f = u.parts[0]; if (f.a.type === 'table' && f.from > 0) y += f.a.hh + f.a.extra;
+      }
+      u.parts.forEach(emit); y += h;
+    });
+  }
+  pages.forEach(pg => { const s0 = pg.querySelector('section.rsec'); if (s0 && pg.firstElementChild && (pg.firstElementChild === s0 || pg.firstElementChild.contains(s0))) s0.style.marginTop = '0'; });
+  src.innerHTML = ''; pages.forEach(pg => src.appendChild(pg));
+  return src;
+}
+/* The print copy is built, then the on-screen report is put straight back; the copy (off screen, shown only in print)
+   stays until the next print or until you leave the page. Dec 19, 2026: on iPhone, window.print() returns at once and
+   afterprint can fire while the print sheet is still drawing; the old clean-up (afterprint / a 1.5 s timer) removed the
+   copy mid-render, so the sheet held 17 empty pages. */
+let _rpAt = 0;
+function reportPrintPrep() {
+  const doc = document.querySelector('.report:not(.rpclone)'); if (!doc) return;
+  if (Date.now() - _rpAt < 3000 && document.querySelector('.rpclone')) return;   // the Print button just built it
+  document.body.classList.add('rprint'); doc.style.width = RPRINT_W + 'px';
+  (doc._charts || []).forEach(c => { try { c.draw(); } catch (e) {} });
+  document.querySelectorAll('.rpclone').forEach(e => e.remove()); document.body.classList.remove('rpready');
+  try {
+    // build, then check the real page heights: if a page came out taller than RPAGE_MAX (estimates are a little low
+    // for continued headers), rebuild with a smaller budget. Overfull pages make Safari spill whitespace onto a blank page.
+    let ph = RPAGE_H;
+    for (let k = 0; k < 5; k++) {
+      const out = reportPaginate(doc, ph), mx = Math.max(0, ...[...out.querySelectorAll(':scope > .rpage')].map(p => p.getBoundingClientRect().height));
+      if (mx <= RPAGE_MAX || k === 4) break;
+      out.remove(); ph -= Math.ceil(mx - RPAGE_MAX) + 6;
+    }
+    document.body.classList.add('rpready'); _rpAt = Date.now();
+  } catch (e) { console.warn('paginate', e); document.querySelectorAll('.rpclone').forEach(x => x.remove()); }
+  document.body.classList.remove('rprint'); doc.style.width = '';
+  (doc._charts || []).forEach(c => { try { c.draw(); } catch (e) {} });
+}
+function reportPrintDone() {
+  document.querySelectorAll('.rpclone').forEach(e => e.remove()); document.body.classList.remove('rpready', 'rprint'); _rpAt = 0;
+}
+/* Any other page printed from the browser: lay main out at the printed width, let cards taller than a page break across
+   pages (otherwise the browser pushes them whole onto the next page and leaves a near-empty page), and shrink tables
+   wider than the page to fit instead of cutting off their right-hand columns (watchlists, holdings, company tables). */
+function pagePrintPrep() {
+  if (document.querySelector('.report') || document.body.classList.contains('pprint')) return;
+  const m = document.querySelector('main'); if (!m) return;
+  document.body.classList.add('pprint'); m.style.width = RPRINT_W + 'px';
+  m.querySelectorAll('.card,section').forEach(c => { if (c.getBoundingClientRect().height > RPAGE_H) { c.dataset.ppb = c.style.breakInside || '-'; c.style.breakInside = 'auto'; } });
+  m.querySelectorAll('.tbl-wrap,table.t').forEach(t => { if (t.matches('table.t') && t.closest('.tbl-wrap')) return;
+    const w = t.scrollWidth, avail = Math.min(RPRINT_W, t.parentElement ? t.parentElement.clientWidth : RPRINT_W);
+    if (w > avail + 1) { t.dataset.ppz = '1'; t.style.overflow = 'visible'; t.style.zoom = String(Math.max(0.45, avail / w)); } });
+}
+function pagePrintDone() {
+  if (!document.body.classList.contains('pprint')) return;
+  document.body.classList.remove('pprint'); const m = document.querySelector('main'); if (m) m.style.width = '';
+  document.querySelectorAll('[data-ppb]').forEach(c => { c.style.breakInside = c.dataset.ppb === '-' ? '' : c.dataset.ppb; delete c.dataset.ppb; });
+  document.querySelectorAll('[data-ppz]').forEach(t => { t.style.zoom = ''; t.style.overflow = ''; delete t.dataset.ppz; });
+}
+addEventListener('beforeprint', reportPrintPrep); addEventListener('hashchange', reportPrintDone);
+addEventListener('beforeprint', pagePrintPrep); addEventListener('afterprint', pagePrintDone);
+function reportPrint() {
+  reportPrintPrep();
+  const imgs = [...document.querySelectorAll('.rpclone img')].map(i => i.decode ? i.decode().catch(() => {}) : null);
+  Promise.race([Promise.all(imgs), new Promise(r => setTimeout(r, 1500))]).then(() => setTimeout(() => { try { window.print(); } catch (e) { toast('Printing is blocked here — open the GitHub Pages version'); } }, 60));
+}
+const DEFAULT_DISC = 'This report is for informational purposes only and is not an offer or solicitation to buy or sell any security. Performance shown is hypothetical and back-tested, based on the total returns of the funds held at the model weights shown, rebalanced as stated, and does not reflect actual trading, taxes or transaction costs. Fund expense ratios are reflected in fund returns; an advisory fee is deducted only if stated. Back-tested results have inherent limitations and are not indicative of future results. Investing involves risk, including possible loss of principal. Benchmark indices and ETFs are shown for comparison only. Please consult your financial advisor regarding your individual situation.';
 async function vReport(id) {
+  if (id === 'compare') return vCmpReport();
+  if (/^ask\//.test(id)) return vAskReport(id.slice(4));   // report from an Ask-about-this-page conversation (pageask.js)
   const m = WS.models.find(x => x.id === id); if (!m) return nav('#/models');
   const cfg = LS.get('dmwp:report', {}); cfg.order = cfg.order && cfg.order.length === REPORT_SECTIONS.length ? cfg.order : REPORT_SECTIONS.map(s => s[0]); cfg.on = cfg.on || Object.fromEntries(REPORT_SECTIONS.map(s => [s[0], true]));
-  cfg.prepared = cfg.prepared ?? 'Defining Moments Wealth Planners'; cfg.disc = cfg.disc ?? DEFAULT_DISC; cfg.accent = cfg.accent || '#D4AF37'; cfg.per = cfg.per || '5Y';
+  cfg.prepared = cfg.prepared ?? ''; cfg.disc = cfg.disc ?? DEFAULT_DISC; cfg.accent = cfg.accent || '#D4AF37'; cfg.per = cfg.per || '5Y';
   const save = () => LS.set('dmwp:report', cfg);
   main().innerHTML = `<div class="noprint"><a class="small muted" href="#/models/${id}">← ${esc(m.name)}</a><h1 style="margin:4px 0 10px">Report builder</h1>
     <div class="card"><div class="grid g3">
@@ -1014,7 +1357,7 @@ async function vReport(id) {
       <label class="small muted">Prepared for (optional)<br><input class="in" id="rFor" value="${esc(cfg.for || '')}" style="width:100%"></label>
       <div class="row" style="align-items:flex-end"><label class="small muted">Period<br><select class="in" id="rPer">${PERIODS.map(([l]) => `<option ${l === cfg.per ? 'selected' : ''}>${l}</option>`).join('')}</select></label><label class="small muted">Accent ${swatch('rAccent', cfg.accent, 'Accent color')}</label><button class="btn pri" id="rPrint">Print / Save PDF</button></div></div>
     <h3 style="margin-top:12px">Pages &amp; order</h3><div id="rSecs"></div>
-    <details style="margin-top:8px"><summary class="small">Disclosures text</summary><textarea class="in" id="rDisc" rows="6" style="font-family:var(--sans)">${esc(cfg.disc)}</textarea></details></div></div>
+    <details style="margin-top:8px"><summary class="small">Disclosures text</summary><textarea class="in" id="rDisc" rows="6" style="font-family:var(--sans)">${esc(discText(cfg.disc))}</textarea></details></div></div>
     <div id="rDoc" class="report"><p class="muted">Building report…</p></div>`;
   const secs = () => { $('#rSecs').innerHTML = cfg.order.map((k, i) => `<div class="row" style="gap:6px;margin:3px 0"><label class="small" style="min-width:210px"><input type="checkbox" data-k="${k}" ${cfg.on[k] ? 'checked' : ''}> ${esc(REPORT_SECTIONS.find(s => s[0] === k)[1])}</label><button class="btn sm" data-up="${i}" ${i ? '' : 'disabled'}>↑</button><button class="btn sm" data-dn="${i}" ${i < cfg.order.length - 1 ? '' : 'disabled'}>↓</button></div>`).join('');
     $$('#rSecs input').forEach(c => c.onchange = () => { cfg.on[c.dataset.k] = c.checked; save(); build(); });
@@ -1022,10 +1365,10 @@ async function vReport(id) {
     $$('#rSecs [data-dn]').forEach(b => b.onclick = () => { const i = +b.dataset.dn; [cfg.order[i + 1], cfg.order[i]] = [cfg.order[i], cfg.order[i + 1]]; save(); secs(); build(); }); };
   $('#rPrep').oninput = e => { cfg.prepared = e.target.value; save(); $$('.rPrepOut').forEach(x => x.textContent = cfg.prepared); };
   $('#rFor').oninput = e => { cfg.for = e.target.value; save(); $$('.rForOut').forEach(x => x.textContent = cfg.for ? 'Prepared for ' + cfg.for : ''); };
-  $('#rDisc').oninput = e => { cfg.disc = e.target.value; save(); const d = $('#rDiscOut'); if (d) d.textContent = cfg.disc; };
+  $('#rDisc').oninput = e => { cfg.disc = e.target.value; save(); const d = $('#rDiscOut'); if (d) d.textContent = discText(cfg.disc); };
   $('#rPer').onchange = e => { cfg.per = e.target.value; save(); build(); };
   $('.noprint input[type=color]').oninput = e => { cfg.accent = e.target.value; e.target.parentElement.style.background = cfg.accent; save(); build(); };
-  $('#rPrint').onclick = () => { try { window.print(); } catch (e) { toast('Printing is blocked here — open the GitHub Pages version'); } };
+  $('#rPrint').onclick = reportPrint;
   const need = allTickersDeep(m).filter(pending);
   if (need.length) return loadPanel($('#rDoc'), need, () => vReport(id));
   let charts = [];
@@ -1035,26 +1378,46 @@ async function vReport(id) {
     if (r.error) { doc.innerHTML = `<p class="muted">${esc(r.error)}</p>`; return; }
     const E = await exposures(m.holdings), EB = await exposures(r.bench.map(b => ({ t: b.t, w: b.w })));
     const k = riskStats(r.bt, r.bb, r.rf), init = +m.initial || 10000, A = cfg.accent;
+    const srcNote = cfg.on.disc ? await dataSourcesNote([...allTickersDeep(m), ...r.bench.map(b => b.t)]) : '';
+    const bM = r.bench.length === 1 && String(r.bench[0].t).startsWith('@') ? modelByRef(r.bench[0].t) : null;
+    const aboutH = cfg.on.disc ? await reportAboutHTML([...allTickersDeep(m), ...r.bench.map(b => b.t)], {
+      bench: bM ? `${bM.name} = ${(bM.holdings || []).filter(h => +h.w > 0).map(h => `${h.t} ${+(+h.w).toFixed(2)}%`).join(', ')} (a model; no advisory fee${+bM.fee ? `: the ${(+bM.fee).toFixed(2)}% fee set on that model is not charged when it is used as a benchmark` : ''}).` : `${r.bench.map(b => b.t + (r.bench.length > 1 ? ' ' + b.w + '%' : '')).join(', ')} (no advisory fee).`,
+      standins: standinText([{ name: m.name, bt: r.bt }], r.al, allTickersDeep(m)),
+      fee: +m.fee ? `${(+m.fee).toFixed(2)}% a year, ${({ D: 'accrued daily', M: 'billed monthly in arrears', Q: 'billed quarterly in arrears', QA: 'billed quarterly in advance', A: 'billed annually in arrears' })[m.feeFreq || FEE_DEFAULT]}; returns are shown after this fee.${feeWindowNote(r.bt, m.fee)}` : 'No advisory fee is deducted; returns are after fund expenses only.' }) : '';
     const sec = (title, body) => `<section class="rsec"><h2 style="color:#00205B;border-bottom:2px solid ${A};padding-bottom:4px">${esc(title)}</h2>${body}</section>`;
     const yrs = Object.keys(r.cal).sort().reverse().slice(0, 10);
+    // a first or last year the period only partly covers is labelled with its dates (audit Dec 20, 2026: a 5Y report
+    // showed Dec 17-31, 2021 as "2021 +3.1%")
+    const cd = r.bt.dates, cd0 = cd[0], cd1 = cd[cd.length - 1], mdy = d => new Date(d + 'T12:00:00Z').toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+    const calPart = y => y === String(new Date().getFullYear()) ? (cd0.slice(0, 4) === y && cd0.slice(5) > '01-07' ? ` (${mdy(cd0)} on)` : ' YTD')
+      : cd0.slice(0, 4) === y && cd0.slice(5) > '01-07' ? ` (${mdy(cd0)}–Dec 31)` : cd1.slice(0, 4) === y && cd1.slice(5) < '12-24' ? ` (to ${mdy(cd1)})` : '';
+    const calNote = yrs.some(y => calPart(y) && !/YTD/.test(calPart(y))) ? '<p class="tiny muted">A year in brackets is only partly inside the report period.</p>' : '';
     const st = cfg.on.stress ? await stressTable([{ targets: scheduleOf(m), rebalance: m.rebalance, fee: m.fee, feeFreq: m.feeFreq }, { targets: Object.fromEntries(r.bench.map(b => [b.t, b.w])), rebalance: 'M' }], r.al) : [];
     const lt = cfg.on.top ? await (async () => { const box = document.createElement('div'); await holdingsMatrix(m, box); return (box._rows || []).slice(0, 15); })() : [];
     const S = {
       stats: () => sec('Key statistics', `<div class="kv">${[['Period', `${r.bt.dates[0]} – ${r.bt.dates[r.bt.dates.length - 1]}`], ['Total return', fmt.pct(r.sp.R)], ['Annualized return', fmt.pct(r.sp.ann)], ['Benchmark annualized', fmt.pct(r.sb.ann)], ['Volatility', fmt.pct(r.sp.vol, 2, false)], ['Sharpe ratio', fmt.x(r.sp.sharpe)], ['Max drawdown', fmt.pct(r.sp.mdd)], ['Beta', fmt.x(k.beta)], ['Weighted expense ratio', isNum(wavg(E, 'er', 'erCov')) ? wavg(E, 'er', 'erCov').toFixed(3) + '%' : '—'], ['Advisory fee', m.fee ? (+m.fee).toFixed(2) + '%' : 'not deducted'], ['Rebalancing', ({ M: 'Monthly', Q: 'Quarterly', A: 'Annually', N: 'None' })[m.rebalance || 'Q']], ['Benchmark', esc(m.benchmark)]].map(([a, b]) => `<div>${a}<b>${b}</b></div>`).join('')}</div>`),
-      growth: () => sec(`Growth of $${fmt.big(init)}`, `<div id="rG" style="height:280px"></div>`),
+      growth: () => { const end = v => '$' + Math.round(v[v.length - 1] * init).toLocaleString('en-US'); return sec(`Growth of $${fmt.big(init)}`, `<div class="row" style="gap:14px;margin-bottom:4px"><span class="small"><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:#00205B;margin-right:5px"></span>${esc(m.name)} <b>${end(r.bt.val)}</b> <span class="muted">(${fmt.pct(r.sp.R)})</span></span><span class="small"><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${A};margin-right:5px"></span>Benchmark <b>${end(r.bb.val)}</b> <span class="muted">(${fmt.pct(r.sb.R)})</span></span><span class="small muted">${esc(r.bt.dates[0])} – ${esc(r.bt.dates[r.bt.dates.length - 1])}</span></div><div id="rG" class="rchart" style="height:340px"></div>`); },
       alloc: () => sec('Allocation', `<table class="t"><tr><th class="l">Holding</th><th class="l">Name</th><th>Weight</th></tr>${m.holdings.slice().sort((a, b) => b.w - a.w).map(h => `<tr><td class="txt l"><b>${esc(h.t.replace(/^@/, '◧ '))}</b></td><td class="txt l">${esc(nameOf(h.t).replace(/^Model: /, ''))}</td><td>${fmt.w(h.w, 2)}</td></tr>`).join('')}</table>`),
-      calendar: () => sec('Calendar-year returns', `<table class="t"><tr><th class="l"></th>${yrs.map(y => `<th>${y}${y === String(new Date().getFullYear()) ? ' YTD' : ''}</th>`).join('')}</tr><tr><td class="txt l">Model</td>${yrs.map(y => `<td>${fmt.pct(r.cal[y], 1)}</td>`).join('')}</tr><tr><td class="txt l">Benchmark</td>${yrs.map(y => `<td>${fmt.pct(r.calB[y], 1)}</td>`).join('')}</tr></table>`),
+      calendar: () => sec('Calendar-year returns', `<table class="t"><tr><th class="l"></th>${yrs.map(y => `<th>${y}${calPart(y)}</th>`).join('')}</tr><tr><td class="txt l">Model</td>${yrs.map(y => `<td>${fmt.pct(r.cal[y], 1)}</td>`).join('')}</tr><tr><td class="txt l">Benchmark</td>${yrs.map(y => `<td>${fmt.pct(r.calB[y], 1)}</td>`).join('')}</tr></table>${calNote}`),
       asset: () => sec('Asset allocation vs benchmark', vsBars(E.asset, EB.asset, { label: 'Asset class' })),
       sector: () => { const eA = E.asset.Stocks || 1, eB = EB.asset.Stocks || 1; const sc = (o, s) => Object.fromEntries(Object.entries(o).map(([a, b]) => [a, b / s])); return sec('Equity sector exposure vs benchmark', vsBars(sc(E.sector, eA), sc(EB.sector, eB), { label: 'Sector' })); },
       top: () => sec('Top underlying holdings (look-through)', `<table class="t"><tr><th class="l">#</th><th class="l">Holding</th><th>Weight</th></tr>${lt.map((x, i) => `<tr><td class="txt l">${i + 1}</td><td class="txt l"><b>${esc(x.tk || '')}</b> ${esc(x.nm || '')}</td><td>${fmt.w(x.tot * 100)}</td></tr>`).join('')}</table>`),
-      risk: () => sec('Risk statistics', `<table class="t"><tr><th class="l"></th><th>Model</th><th>Benchmark</th></tr>${[['Volatility', k.vol, k.volB], ['Downside deviation', k.dn, null], ['Sortino ratio', k.sortino, null, 1], ['Alpha (ann.)', k.alpha, null], ['Beta', k.beta, 1, 1], ['Max drawdown', r.sp.mdd, r.sb.mdd], ['Worst month', k.worst, k.worstB], ['Best month', k.best, k.bestB]].map(([l, a, b, x]) => `<tr><td class="txt l">${l}</td><td>${x ? fmt.x(a) : fmt.pct(a)}</td><td>${b === null ? '' : x ? fmt.x(b) : fmt.pct(b)}</td></tr>`).join('')}</table>`),
-      stress: () => sec('Historical stress tests', `<table class="t"><tr><th class="l">Scenario</th><th class="l">Dates</th><th>Model</th><th>Benchmark</th></tr>${st.filter(s => s.res[0]).map(s => `<tr><td class="txt l">${esc(s.name)}</td><td class="txt l small">${s.a} – ${s.b}</td><td>${fmt.pct(s.res[0].R, 1)}</td><td>${fmt.pct(s.res[1].R, 1)}</td></tr>`).join('')}</table>`),
-      disc: () => sec('Important disclosures', `<p id="rDiscOut" class="small" style="white-space:pre-wrap;line-height:1.5">${esc(cfg.disc)}</p>`),
+      risk: () => sec('Risk statistics', `<table class="t"><tr><th class="l"></th><th>Model</th><th>Benchmark</th></tr>${[['Volatility', k.vol, k.volB, 0, 1], ['Downside deviation', k.dn, null, 0, 1], ['Sortino ratio', k.sortino, null, 1], ['Alpha (ann.)', k.alpha, null], ['Beta', k.beta, 1, 1], ['Max drawdown', r.sp.mdd, r.sb.mdd], ['Worst month', k.worst, k.worstB], ['Best month', k.best, k.bestB]].map(([l, a, b, x, u]) => `<tr><td class="txt l">${l}</td><td>${x ? fmt.x(a) : u ? fmt.pct(a, 2, false) : fmt.pct(a)}</td><td>${b === null ? '' : x ? fmt.x(b) : u ? fmt.pct(b, 2, false) : fmt.pct(b)}</td></tr>`).join('')}</table>${k.freq && k.freq !== 'daily' ? `<p class="tiny muted">Risk figures use ${k.freq} returns: a holding is a custom asset valued ${k.freq === 'monthly' ? 'monthly' : k.freq === 'quarterly' ? 'quarterly' : 'yearly'}, and daily figures would hide most of its swings.</p>` : ''}`),
+      stress: () => {
+        // stand-ins per scenario, as in the comparison report (audit Dec 20, 2026: a 100/0 model's 2011 scenario was ~51% stand-ins
+        // with no flag, and the disclosure listed only stand-ins inside the report period)
+        const SP = (r.al && r.al.spliced) || [], hs = m.holdings.filter(h => +h.w > 0), tw = hs.reduce((a, h) => a + +h.w, 0) || 1, W = Object.fromEntries(hs.map(h => [h.t, +h.w / tw]));
+        const rows = st.filter(s => s.res[0]), used = sc => SP.filter(x => x.until > sc.a && W[x.t]), allU = [...new Map(rows.flatMap(used).map(x => [x.t, x])).values()];
+        return sec('Historical stress tests', `<table class="t"><tr><th class="l">Scenario</th><th class="l">Dates</th><th>Model</th><th>Benchmark</th><th>Weight on stand-ins</th></tr>${rows.map(s => { const sw = used(s).reduce((a, x) => a + W[x.t], 0); return `<tr><td class="txt l">${esc(s.name)}</td><td class="txt l small">${s.a} – ${s.b}</td><td>${fmt.pct(s.res[0].R, 1)}${sw > 0.25 ? '†' : ''}</td><td>${fmt.pct(s.res[1].R, 1)}</td><td class="small">${sw > 0 ? fmt.w(sw * 100, 0) : '0%'}</td></tr>`; }).join('')}</table>
+          <p class="tiny muted">Back-tested at the model's current target weights; the model did not exist then and these are not actual results. ${allU.length ? `Holdings that did not exist yet use a stand-in fund's returns until their first trading day: ${allU.map(x => `${esc(x.t)} → ${esc(x.proxy)} (until ${esc(x.until)})`).join(', ')}. † = more than 25% of the model on stand-ins, so the result says more about the stand-ins than the actual funds.` : 'No stand-ins were needed: every holding traded through every scenario shown.'}</p>`);
+      },
+      disc: () => sec('Important disclosures', `<p id="rDiscOut" class="small" style="white-space:pre-wrap;line-height:1.5">${esc(discText(cfg.disc))}</p>${aboutH}<p class="small" style="line-height:1.5">${esc(srcNote)}</p>`),
     };
-    doc.innerHTML = `<div class="rhead" style="background:#00205B;color:#fff;padding:18px 22px;border-bottom:4px solid ${A}"><div style="font-family:var(--serif);font-size:26px">Defining Moments</div><div style="letter-spacing:.18em;font-size:11px;color:${A};text-transform:uppercase">Wealth Planners · Walking with you through life's defining moments</div></div>
-      <div style="padding:16px 22px"><div class="row between"><div><div class="small muted">Model portfolio report</div><h1 style="margin:2px 0">${esc(m.name)}</h1><div class="small rForOut">${cfg.for ? 'Prepared for ' + esc(cfg.for) : ''}</div></div><div class="small" style="text-align:right">Prepared by <b class="rPrepOut">${esc(cfg.prepared)}</b><br>${new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })}</div></div>
+    doc.innerHTML = `<div class="rhead" style="background:#00205B;color:#fff;padding:18px 22px;border-bottom:4px solid ${A}"><div style="font-family:var(--serif);font-size:26px">Research Terminal</div></div>
+      <div class="rbanner">${REPORT_BANNER}</div><div style="padding:16px 22px"><div class="row between"><div><div class="small muted">Model portfolio report</div><h1 style="margin:2px 0">${esc(m.name)}</h1><div class="small rForOut">${cfg.for ? 'Prepared for ' + esc(cfg.for) : ''}</div></div><div class="small" style="text-align:right">Prepared by <b class="rPrepOut">${esc(cfg.prepared)}</b><br>${new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })}</div></div>
       ${cfg.order.filter(x => cfg.on[x]).map(x => S[x]()).join('')}</div>`;
-    if (cfg.on.growth && $('#rG')) new Chart($('#rG')).set({ log: true, bg: '#FFFFFF', x: r.bt.dates, series: [{ name: m.name, y: r.bt.val.map(v => v * init), type: 'line', color: '#00205B' }, { name: 'Benchmark', y: r.bb.val.map(v => v * init), type: 'line', color: A }], yfmt: usdK });
+    const rdoc = document.querySelector('.report'); if (rdoc) rdoc._charts = [];
+    if (cfg.on.growth && $('#rG')) (rdoc._charts[0] = new Chart($('#rG'))).set({ fixed: true, log: true, bg: '#FFFFFF', x: r.bt.dates, series: [{ name: m.name, y: r.bt.val.map(v => v * init), type: 'line', color: '#00205B' }, { name: 'Benchmark', y: r.bb.val.map(v => v * init), type: 'line', color: A }], yfmt: usdK });
   };
   secs(); build();
 }
@@ -1069,13 +1432,16 @@ const put = (sel, h) => { const el = $(sel); if (el) el.innerHTML = h; return !!
 const ago = ts => { if (!ts) return ''; const m = Math.round((Date.now() / 1000 - ts) / 60); return m < 1 ? 'now' : m < 60 ? m + 'm ago' : m < 1440 ? Math.round(m / 60) + 'h ago' : Math.round(m / 1440) + 'd ago'; };
 async function vOvernight() {
   main().innerHTML = `<div class="row between"><h1>Overnight &amp; 24/7</h1><div class="row"><a class="btn sm" href="#/markets">← Markets</a><span class="tiny muted" id="ovAt"></span></div></div>
-  <div class="card"><div class="row between"><h2>Futures</h2><span class="tiny muted" id="ovFutSrc">FMP continuous contracts · change vs prior settle</span></div><div id="ovImp" class="row" style="margin-bottom:10px"></div><div class="tiles" id="ovFut"><p class="muted small">Loading…</p></div></div>
-  <div class="card"><div class="row between"><h2>Pre-market &amp; after-hours movers</h2><div class="seg" id="ovScope">${[['mine', 'My lists & models'], ['all', 'Everything tracked']].map(([k, l]) => `<button data-k="${k}" class="${LS.get('dmwp:ovscope', 'mine') === k ? 'on' : ''}">${l}</button>`).join('')}</div></div><div id="ovMov"></div></div>
+  <div class="card"><div class="row between"><h2>Futures</h2><span class="tiny muted" id="ovFutSrc">${feed('FMP continuous contracts', 'Yahoo Finance')} · change vs prior settle</span></div><div id="ovImp" class="row" style="margin-bottom:10px"></div><div class="tiles" id="ovFut"><p class="muted small">Loading…</p></div></div>
+  <div class="card"><div class="row between"><h2>International markets</h2><span class="tiny muted" id="ovIntSrc"></span></div><div id="ovInt"><p class="muted small">Loading…</p></div>
+    <p class="tiny muted">Index level and day move from ${feed('FMP', 'Yahoo Finance')}. The Nikkei has a CME future that trades nearly around the clock (change vs prior settle). For the other markets no local index future trades during U.S. hours on our feeds, so the U.S.-listed country ETF is shown instead — its pre-market or after-hours move vs the close when the U.S. market is shut, or its day move during the session. The ETF tracks the market in dollars, so currency moves are included.</p></div>
+  <div class="card"><div class="row between"><h2>Pre-market, after-hours &amp; overnight movers</h2><div class="seg" id="ovScope">${[['mine', 'My lists & models'], ['all', 'Everything tracked']].map(([k, l]) => `<button data-k="${k}" class="${LS.get('dmwp:ovscope', 'mine') === k ? 'on' : ''}">${l}</button>`).join('')}</div></div><div id="ovMov"></div></div>
   <div class="card"><div class="row between"><h2>24/7 stocks &amp; commodities — Hyperliquid</h2><span class="tiny muted">HIP-3 perpetuals · <span class="ovSrc">live</span></span></div><div id="ovHip"><p class="muted small">Loading…</p></div>
     <p class="tiny muted">Crypto-exchange perpetual contracts that track stocks, indexes and commodities around the clock — a read on weekend/overnight sentiment, not an official price. "vs last close" compares to the U.S. close or CME future.</p></div>
   <div class="card"><div class="row between"><h2>Crypto — Hyperliquid</h2><span class="tiny muted"><span class="ovSrc">live</span> · funding annualized</span></div><div id="ovCry"><p class="muted small">Loading…</p></div></div>`;
   { const tick = setInterval(() => { if (!$('#ovFut')) return clearInterval(tick); if (!document.hidden && FMPX.on()) futures(); }, 20000); }
   $$('#ovScope button').forEach(b => b.onclick = () => { LS.set('dmwp:ovscope', b.dataset.k); $$('#ovScope button').forEach(x => x.classList.toggle('on', x === b)); movers(); });
+  let FUTL = null;   // latest futures board, with live FMP quotes overlaid
   const futures = async () => {
     let o = null; await futYieldPrep();
     if (D.mode === 'demo') o = { at: new Date().toISOString(), fut: ['ES=F', 'NQ=F', 'YM=F', 'RTY=F', 'ZN=F', 'CL=F', 'GC=F', 'BTC=F'].map((t, i) => ({ t, name: t, grp: '', p: 100 + i, pc: 99.5 + i, ts: Date.now() / 1000 - 600, spark: Array.from({ length: 40 }, (_, k) => 100 + i + Math.sin(k / 5 + i)) })) };
@@ -1088,22 +1454,70 @@ async function vOvernight() {
       const syms = o.fut.filter(f => f.fmp).map(f => f.fmp);
       const rows = syms.length ? await FMPX.get('batch-quote', { symbols: syms.join(',') }, 15e3) : null;
       const by = Object.fromEntries((rows || []).filter(r => r && r.symbol && isNum(r.price)).map(r => [r.symbol, r]));
-      o = { ...o, fut: o.fut.map(f => { const r = f.fmp && by[f.fmp]; if (!r) return f; live++; return { ...f, p: r.price, pc: r.previousClose ?? f.pc, ts: r.timestamp || f.ts, live: true }; }) };
+      o = { ...o, fut: o.fut.map(f => { const r = f.fmp && by[f.fmp]; if (!r || (!r.volume && r.dayHigh === r.dayLow && r.price === r.previousClose)) return f;   /* an expired continuous contract (no trades, flat) is not a live price */ live++; return { ...f, p: r.price, pc: r.previousClose ?? f.pc, ts: r.timestamp || f.ts, live: true }; }) };
     }
-    put('#ovFutSrc', live ? `FMP real-time · ${live} of ${o.fut.length} live, the rest every 15 min · change vs prior settle` : 'FMP continuous contracts, refreshed every 15 min · change vs prior settle');
+    FUTL = o.fut;
+    put('#ovFutSrc', live ? `FMP real-time · ${live} of ${o.fut.length} live, the rest every 15 min · change vs prior settle` : feed('FMP continuous contracts, refreshed every 15 min', 'Yahoo Finance, refreshed hourly in market hours') + ' · change vs prior settle');
     put('#ovAt', 'Futures updated ' + fmtTZ(o.at, { weekday: 'short', hour: 'numeric', minute: '2-digit' }) + ' ' + tzAbbr());
     const F = Object.fromEntries(o.fut.map(f => [f.t, f]));
-    put('#ovFut', o.fut.map(f => { const ch = f.pc ? f.p / f.pc - 1 : null; const dec = f.p < 10 ? 4 : 2; return `<div class="tile" onclick="nav('#/chart/${encodeURIComponent(f.t)}')"><div class="row between"><b>${esc(f.t.replace('=F', ''))}</b><span class="tiny muted">${esc(f.grp)}</span></div><div class="tiny muted">${esc(f.name)}</div><div class="p">${fmt.p(f.p, dec)}</div>${rateFutKey(f.t) ? `<div>${futYieldHTML(futYield(f.t, f.p, f.pc, f.ts), true)}</div>` : ''}<div class="small"><span class="${cls(ch)}">${f.pc ? (f.p - f.pc > 0 ? '+' : '') + fmt.p(f.p - f.pc, dec) + ' (' + fmt.pct(ch) + ')' : '—'}</span></div><div>${sparkSVG(f.spark, 130, 26)}</div><div class="tiny muted">${ago(f.ts)}</div></div>`; }).join(''));
+    put('#ovFut', o.fut.map(f => { const ch = f.pc ? f.p / f.pc - 1 : null; const dec = f.p < 10 ? 4 : 2; return `<div class="tile" onclick="nav('#/chart/${encodeURIComponent(f.t)}')"><div class="row between"><b>${esc(f.t.replace('=F', ''))}</b><span class="tiny muted">${esc(f.grp)}</span></div><div class="tiny muted">${esc(f.name)}</div><div class="p">${fmt.p(f.p, dec)}</div>${rateFutKey(f.t) ? `<div>${futYieldHTML(futYield(f.t, f.p, f.pc, f.ts), true)}</div>` : ''}<div class="small"><span class="${cls(ch)}">${f.pc ? (f.p - f.pc > 0 ? '+' : '') + fmt.p(f.p - f.pc, dec) + ' (' + fmt.pct(ch) + ')' : '—'}</span></div><div>${sparkSVG(f.spark, 130, 26, ch)}</div><div class="tiny muted">${ago(f.ts)}</div></div>`; }).join(''));
     const imp = []; for (const [fu, et] of IMPLIED) { const f = F[fu]; if (!f || !f.pStock) continue; const s = await prices(et); if (!s) continue; const ch = f.p / f.pStock - 1, last = s.c[s.c.length - 1]; imp.push(`<span class="chip on" style="cursor:default">${et} implied open <b class="num ${cls(ch)}" style="margin-left:4px">${fmt.p(last * (1 + ch))}</b> <span class="${cls(ch)}">${fmt.pct(ch)}</span></span>`); }
     put('#ovImp', imp.join('') + (imp.length ? `<span class="tiny muted">≈ last close × futures move since the stock close${o.stockClose ? ' (' + fmtTZ(o.stockClose * 1000, { weekday: 'short', hour: 'numeric', minute: '2-digit' }) + ')' : ''}</span>` : ''));
   };
+  // index -> overnight read: CME Nikkei future where one trades in U.S. hours; otherwise the U.S.-listed country ETF
+  // (its regular-session move, or its pre-market / after-hours move outside the session)
+  const INT_FUT = { '^N225': 'NKD=F', '^GSPTSE': 'EWC', '^BVSP': 'EWZ', '^MXX': 'EWW', '^FTSE': 'EWU', '^GDAXI': 'EWG', '^FCHI': 'EWQ', '^STOXX50E': 'FEZ', '^IBEX': 'EWP', '^SSMI': 'EWL',
+    '^HSI': 'EWH', '000001.SS': 'ASHR', '^KS11': 'EWY', '^TWII': 'EWT', '^BSESN': 'INDA', '^NSEI': 'INDA', '^AXJO': 'EWA', '^STI': 'EWS' };
+  const intl = async () => {
+    const P = D.mode === 'demo' ? null : await dataFile('data/market/pulse.json');
+    let idx = ((P && P.indexes) || []).filter(x => x.region && !US_IDX.has(x.symbol));
+    if (!idx.length) { put('#ovInt', '<p class="muted small">International indexes appear after the data robot\'s next market-pulse run.</p>'); return; }
+    let live = false;
+    if (FMPX.on()) {
+      const rows = await FMPX.get('batch-quote', { symbols: idx.map(x => x.symbol).join(',') }, 30e3);
+      const by = Object.fromEntries((rows || []).filter(r => r && r.symbol && isNum(r.price)).map(r => [r.symbol, r]));
+      if (Object.keys(by).length) { live = true; idx = idx.map(x => by[x.symbol] ? { ...x, ...Object.fromEntries(Object.entries(by[x.symbol]).filter(([k, v]) => v != null && k !== 'name')) } : x); }
+    }
+    let fut = FUTL; if (!fut) { try { fut = (await getJSON('data/overnight.json')).fut; } catch (e) { fut = []; } }
+    const F = Object.fromEntries((fut || []).map(f => [f.t, f]));
+    const etfs = [...new Set(Object.values(INT_FUT).filter(t => !t.endsWith('=F')))];
+    const EQ = Object.fromEntries(await Promise.all(etfs.map(t => Q.get(t).then(q => [t, q]).catch(() => [t, null]))));
+    const pc1 = x => isNum(x.changePercentage) ? x.changePercentage / 100 : (isNum(x.change) && x.price - x.change ? x.change / (x.price - x.change) : null);
+    const nowS = Date.now() / 1000;
+    const state = x => { const ts = x.timestamp; if (!ts) return ''; const m = (nowS - ts) / 60; return m < 20 ? '<span class="badge b-ADD">Open</span>' : `<span class="tiny muted">${ago(ts)}</span>`; };
+    const futCell = (sym, sm) => {
+      const t = INT_FUT[sym]; if (!t) return '<span class="muted">—</span>';
+      const lk = `<a class="tk" href="#/chart/${encodeURIComponent(t)}">${esc(t.replace('=F', ''))}</a>`;
+      if (t.endsWith('=F')) { const f = F[t]; if (!f || !isNum(f.p)) return `${lk} <span class="tiny muted">pending</span>`; const ch = f.pc ? f.p / f.pc - 1 : null; return `${lk} <b class="${cls(ch)}">${fmt.pct(ch)}</b> <span class="tiny muted">future${sm ? ' · ' + ago(f.ts) : ''}</span>${sm ? '' : `<div class="tiny muted">${ago(f.ts)}</div>`}`; }
+      const q = EQ[t]; if (!q) return `${lk} <span class="muted">—</span>`;
+      if (q.ext && isNum(q.ext.pct)) return `${lk} <b class="${cls(q.ext.pct)}">${fmt.pct(q.ext.pct)}</b> <span class="tiny muted">ETF ${q.ext.kind === 'pre' ? 'pre-mkt' : q.ext.kind === 'night' ? 'overnight' : 'after-hrs'}</span>`;
+      return `${lk} <b class="${cls(q.pct)}">${fmt.pct(q.pct)}</b> <span class="tiny muted">ETF ${marketOpen() ? 'today' : 'last session'}</span>`;
+    };
+    const regs = [['Americas', 'Americas ex-U.S.'], ['Europe', 'Europe'], ['Asia-Pacific', 'Asia-Pacific']];
+    put('#ovIntSrc', live ? 'FMP real-time' : feed('FMP', 'Yahoo Finance') + ', robot snapshot ' + (P && P.at ? ago(Date.parse(P.at) / 1000) : ''));
+    put('#ovInt', `<div class="tbl-wrap"><table class="t"><tr><th class="l">Index</th><th>Last</th><th>Day</th><th class="l hide-sm">Futures / U.S. ETF</th><th class="hide-sm">Status</th></tr>${regs.map(([r, lab]) => { const rows = idx.filter(x => x.region === r); return rows.length ? `<tr><td class="txt l" colspan="5"><b class="small">${lab}</b></td></tr>` + rows.map(x => { const v = pc1(x); return `<tr><td class="txt l"><b>${esc(x.symbol)}</b> <span class="nm">${esc(String(x.name || '').slice(0, 28))}</span><div class="only-sm small">${futCell(x.symbol, 1)}</div></td><td>${fmt.p(x.price, 2)}</td><td class="${cls(v)}"><b>${fmt.pct(v)}</b></td><td class="txt l hide-sm">${futCell(x.symbol)}</td><td class="hide-sm">${state(x)}</td></tr>`; }).join('') : ''; }).join('')}</table></div>`);
+  };
   const movers = async () => {
     const box = $('#ovMov'); if (!box) return;
-    const b = D.mode === 'demo' ? null : await Q.board(); const q = (b && b.q) || {};
     const scope = LS.get('dmwp:ovscope', 'mine');
-    const mine = new Set([...WS.watchlists.flatMap(w => w.tickers), ...WS.models.flatMap(m => tickersOf(m))]);
-    const rows = Object.entries(q).filter(([t, x]) => x.ext && x.ext.p && x.ext.base && (scope === 'all' || mine.has(t))).map(([t, x]) => ({ t, kind: x.ext.kind, base: x.ext.base, p: x.ext.p, ch: x.ext.p / x.ext.base - 1, ts: x.ext.ts })).sort((a, c) => Math.abs(c.ch) - Math.abs(a.ch)).slice(0, 30);
-    box.innerHTML = rows.length ? `<div class="tbl-wrap"><table class="t"><tr><th class="l">Ticker</th><th class="l">Session</th><th>Close</th><th>Extended</th><th>Change</th><th class="hide-sm">As of</th></tr>${rows.map(x => `<tr class="click" onclick="nav('#/chart/${encodeURIComponent(x.t)}')"><td>${tkLink(x.t)}<span class="nm">${esc(nameOf(x.t))}</span></td><td class="txt l"><span class="badge ${x.kind === 'post' ? 'b-DRIFT' : 'b-ADD'}">${x.kind === 'post' ? 'After hours' : 'Pre-market'}</span></td><td>${fmt.p(x.base)}</td><td><b>${fmt.p(x.p)}</b></td><td class="${cls(x.ch)}">${fmt.pct(x.ch)}</td><td class="hide-sm muted">${fmtTZ(x.ts * 1000, { weekday: 'short', hour: 'numeric', minute: '2-digit' })}</td></tr>`).join('')}</table></div><p class="tiny muted">Yahoo extended-hours trades, recorded every 15 min from ${etClock(240, false)} to ${etClock(1200)} on weekdays. Thin trading — prices can jump on small volume.</p>` : `<p class="muted small">No pre-market or after-hours trades recorded yet for this list. The board updates every 15 minutes from ${etClock(240, false)}–${etClock(1200)} on weekdays.</p>`;
+    const mine = new Set([...WS.watchlists.flatMap(w => w.tickers), ...WS.models.flatMap(m => tickersOf(m))].filter(t => t && !t.startsWith('@') && t !== 'CASH').map(t => t.toUpperCase()));
+    let rows = [], src = 'robot';
+    if (D.mode === 'live' && FMPX.on() && extKind()) {
+      // live: FMP batch-aftermarket-trade for every stock/ETF in scope (batched 100 per call inside Q.get)
+      const want = [...(scope === 'all' ? new Set([...D.universe, ...mine]) : mine)].filter(t => ['EQUITY', 'ETF'].includes(typeOf(t)) && !/=F$|^\^/.test(t));
+      const got = await Promise.all(want.map(t => Q.get(t).then(q => [t, q]).catch(() => [t, null])));
+      rows = got.filter(([, q]) => q && q.ext && isNum(q.ext.p) && isNum(q.p)).map(([t, q]) => ({ t, kind: q.ext.kind, base: q.p, p: q.ext.p, ch: q.ext.p / q.p - 1, ts: q.ext.ts }));
+      src = 'live';
+    }
+    if (!rows.length) {
+      const b = D.mode === 'demo' ? null : await Q.board(); const q = (b && b.q) || {};
+      rows = Object.entries(q).filter(([t, x]) => x.ext && x.ext.p && x.ext.base && extFresh(x.ext) && (scope === 'all' || mine.has(t))).map(([t, x]) => ({ t, kind: extKindAt(x.ext.ts) || extKind() || x.ext.kind, base: x.ext.base, p: x.ext.p, ch: x.ext.p / x.ext.base - 1, ts: x.ext.ts }));
+      if (rows.length) src = 'robot';
+    }
+    rows = rows.sort((a, c) => Math.abs(c.ch) - Math.abs(a.ch)).slice(0, 40);
+    const note = src === 'live' ? `FMP real-time extended-hours trades (pre-market ${etClock(240, false)}–${etClock(570)}, after-hours from the close; the last after-hours trade stays up overnight). Change is vs the official close. Thin trading — prices can jump on small volume.` : `${feed('FMP extended-hours trades saved by the data robot every 15 min', 'Yahoo Finance extended-hours prices saved by the data robot hourly')} from ${etClock(240, false)} to ${etClock(1200)} on weekdays. Add your FMP key in Settings for live updates. Thin trading — prices can jump on small volume.`;
+    if (!box.isConnected) return;
+    box.innerHTML = rows.length ? `<div class="tbl-wrap"><table class="t"><tr><th class="l">Ticker</th><th class="l">Session</th><th>Close</th><th>Extended</th><th>Change</th><th class="hide-sm">As of</th></tr>${rows.map(x => `<tr class="click" onclick="nav('${openHref(x.t)}')"><td>${tkLink(x.t)}<span class="nm">${esc(nameOf(x.t))}</span></td><td class="txt l"><span class="badge ${x.kind === 'pre' ? 'b-ADD' : 'b-DRIFT'}">${extLabel(x.kind)}</span></td><td>${fmt.p(x.base)}</td><td><b>${fmt.p(x.p)}</b></td><td class="${cls(x.ch)}">${fmt.pct(x.ch)}</td><td class="hide-sm muted">${fmtTZ(x.ts * 1000, { weekday: 'short', hour: 'numeric', minute: '2-digit' })}</td></tr>`).join('')}</table></div><p class="tiny muted">${note}</p>` : `<p class="muted small">${!extKind() ? 'Regular session is open — pre-market and after-hours moves show here from the close until the next open.' : FMPX.on() ? 'None of the stocks or ETFs in this list have traded since the close yet.' : 'No pre-market or after-hours trades saved yet for this list. Add your FMP key in Settings for live extended-hours prices.'}</p>`;
   };
   const hyper = async () => {
     let main0, rest, dexs, src = 'live';
@@ -1132,8 +1546,8 @@ async function vOvernight() {
     } catch (e) { put('#ovHip', `<p class="muted small">Hyperliquid data came back in an unexpected shape (${esc(e.message)}).</p>`); put('#ovCry', ''); }
   };
   const safe = f => f().catch(e => console.warn('overnight', e));
-  await Promise.all([safe(futures), safe(movers), safe(hyper)]);
-  clearInterval(window._ovT); window._ovT = setInterval(() => { if (!location.hash.startsWith('#/overnight')) return clearInterval(window._ovT); safe(hyper); D.qboard = null; safe(movers); safe(futures); }, 30000);
+  await Promise.all([safe(futures).then(() => safe(intl)), safe(movers), safe(hyper)]);
+  clearInterval(window._ovT); window._ovT = setInterval(() => { if (!location.hash.startsWith('#/overnight')) return clearInterval(window._ovT); safe(hyper); D.qboard = null; safe(movers); safe(futures).then(() => safe(intl)); }, 30000);
 }
 
 /* ---------- Funds ---------- */
@@ -1156,7 +1570,7 @@ async function fundCalYears(t, m) {
   const bm = (LS.get('dmwp:fcybm', {})[t]) || fundDefaultBench(t, m);
   $('#fCyB').value = bm;
   const go = () => { const v = $('#fCyB').value.trim().toUpperCase(); if (!v) return; LS.set('dmwp:fcybm', { ...LS.get('dmwp:fcybm', {}), [t]: v }); FS_CTX = null; fundCalYears(t, m); fundSecsRender(t, m); };
-  $('#fCyGo').onclick = go; $('#fCyB').onkeydown = e => e.key === 'Enter' && go();
+  $('#fCyGo').onclick = go; $('#fCyB').onkeydown = e => { if (e.key === 'Enter') go(); };
   const [s, b] = await Promise.all([prices(t), bm === t ? null : prices(bm).catch(() => null)]);
   if (!$('#fCY')) return;
   if (!s || s.d.length < 30) { box.innerHTML = '<p class="muted small">Not enough price history yet.</p>'; return; }
@@ -1167,7 +1581,7 @@ async function fundCalYears(t, m) {
   const withB = full.filter(r => isNum(r.b)), beat = withB.filter(r => r.tr > r.b).length;
   const yrs = (Date.parse(s.d[s.d.length - 1]) - Date.parse(s.d[0])) / (365.25 * 864e5), cum = s.ac[s.ac.length - 1] / s.ac[0] - 1, ann = yrs > 1 ? Math.pow(1 + cum, 1 / yrs) - 1 : null;
   const mx = Math.max(0.01, ...Y.map(r => Math.abs(r.tr)), ...Y.filter(r => isNum(r.b)).map(r => Math.abs(r.b)));
-  const bar = v => isNum(v) ? `<div style="position:relative;height:10px;width:110px;background:#F1F2F4;border-radius:2px"><div style="position:absolute;top:0;bottom:0;${v >= 0 ? 'left:50%' : `right:50%`};width:${Math.abs(v) / mx * 50}%;background:${v >= 0 ? '#1F8A4C' : '#C0392B'}"></div><div style="position:absolute;left:50%;top:-2px;bottom:-2px;width:1px;background:#999"></div></div>` : '';
+  const bar = v => isNum(v) ? `<div style="position:relative;height:10px;width:110px;background:var(--panel2);border-radius:2px"><div style="position:absolute;top:0;bottom:0;${v >= 0 ? 'left:50%' : `right:50%`};width:${Math.abs(v) / mx * 50}%;background:${v >= 0 ? '#1F8A4C' : '#C0392B'}"></div><div style="position:absolute;left:50%;top:-2px;bottom:-2px;width:1px;background:var(--muted)"></div></div>` : '';
   const lab = r => r.partial === 'start' ? `${r.y} <span class="tiny muted">from ${esc(r.from.slice(5))}</span>` : r.partial === 'ytd' ? `${r.y} <span class="tiny muted">YTD</span>` : String(r.y);
   box.innerHTML = `<div class="kv"><div>Years on record<b>${full.length}${Y.some(r => r.partial === 'start') ? ' + partial' : ''}</b></div><div>Up years<b>${full.filter(r => r.tr > 0).length} of ${full.length} (${mxNum(full.length ? full.filter(r => r.tr > 0).length / full.length * 100 : null, 0)}%)</b></div>
       <div>Best year<b class="up">${best ? fmt.pct(best.tr, 1) + ' (' + best.y + ')' : '—'}</b></div><div>Worst year<b class="down">${worst ? fmt.pct(worst.tr, 1) + ' (' + worst.y + ')' : '—'}</b></div>
@@ -1184,21 +1598,29 @@ async function vFunds(t) {
     <div class="card"><h2>Which funds hold a stock?</h2><div class="row"><input class="in" id="whIn" placeholder="Stock ticker, e.g. NVDA" style="flex:1;text-transform:uppercase"><button class="btn" id="whGo">Look up</button></div><div id="whOut" style="margin-top:8px"></div></div>
     <div class="card"><h2>Funds with daily holdings tracking</h2><div class="tiles">${tracked.map(f => `<div class="tile" data-t="${f}"><b>${esc(f)}</b><div class="tiny muted">${esc(nameOf(f).slice(0, 34))}</div><div class="small" style="margin-top:4px">${D.hindex[f] ? `${D.hindex[f].complete ? 'Full holdings' : 'Top 10'} · ${esc(D.hindex[f].asOf || '')}` : 'Queued'}</div></div>`).join('')}</div></div>`;
     const go = () => { const v = $('#fIn').value.trim().toUpperCase(); if (v) nav('#/funds/' + encodeURIComponent(v)); };
-    $('#fGo').onclick = go; $('#fIn').onkeydown = e => e.key === 'Enter' && go();
+    $('#fGo').onclick = go; $('#fIn').onkeydown = e => { if (e.key === 'Enter') go(); };
     const wh = () => { const v = $('#whIn').value.trim().toUpperCase(); if (v) whoHolds($('#whOut'), v); };
-    $('#whGo').onclick = wh; $('#whIn').onkeydown = e => e.key === 'Enter' && wh();
+    $('#whGo').onclick = wh; $('#whIn').onkeydown = e => { if (e.key === 'Enter') wh(); };
     $$('.tile[data-t]').forEach(el => el.onclick = () => nav('#/funds/' + el.dataset.t));
     return;
   }
   t = t.toUpperCase();
-  if (pending(t)) { const r = await OD.ensure([t]); if (r.ok) return vFunds(t); await OD.profile(t); main().innerHTML = `<a class="small muted" href="#/funds">← All funds</a><h1>${esc(t)} <span class="small muted">${esc(nameOf(t))}</span></h1><div id="fLoad"></div>`; return loadPanel($('#fLoad'), [t], () => vFunds(t)); }
+  // a fund the data set doesn't have yet: open the page at once with the robot's progress, instead of leaving the
+  // previous page on screen while the on-demand job runs (that looked like the click did nothing)
+  if (pending(t)) {
+    const route = location.hash;
+    main().innerHTML = `<a class="small muted" href="#/funds">← All funds</a><h1 id="fHead">${esc(t)} <span class="small muted">${esc(nameOf(t))}</span></h1><div id="fLoad"></div>`;
+    OD.profile(t).then(() => { const h = $('#fHead'); if (h && location.hash === route) h.innerHTML = `${esc(t)} <span class="small muted">${esc(nameOf(t))}</span>`; }).catch(() => { });
+    return loadPanel($('#fLoad'), [t], () => vFunds(t));
+  }
   const m = metaOf(t), st = await tickerStats(t);
   const isTracked = tracked.includes(t);
   main().innerHTML = `<div class="row between" style="align-items:flex-end"><div><a class="small muted" href="#/funds">← All funds</a><h1 style="margin:4px 0 2px">${esc(t)} <span class="small muted" style="font-family:var(--sans)">${esc(nameOf(t))}</span></h1>
     <div class="row"><span class="quote-big">${qspan(t, 'p')}</span>${qspan(t, 'both')}</div><div class="small">${qspan(t, 'ext')}</div><div class="small" id="ytdBoth"></div><div class="tiny muted">${qspan(t, 'src')}</div></div>
     <div class="row noprint"><button class="btn sm pri" id="fCust">☰ Customize page</button><a class="btn sm" href="#/chart/${encodeURIComponent(t)}">Chart</a><a class="btn sm" href="#/company/${encodeURIComponent(t)}">◎ Research</a><a class="btn sm" href="#/funds/compare/${encodeURIComponent([t, ...LS.get('dmwp:fcmp', []).filter(x => x !== t)].slice(0, 6).join(','))}">⇄ Compare</a>${isTracked ? '' : `<button class="btn sm pri" id="fTrack">Track holdings daily</button>`}<button class="btn sm" id="fAlert" title="Get an alert when this fund buys or sells">🔔 Holdings alert</button><button class="btn sm" onclick="window.print()">Print</button></div></div>
   <div class="card" data-fsec="facts" style="margin-top:10px"><div class="kv">${[['Type', esc(typeOf(t))], ['Family', esc(m.family || '—')], ['Category', esc(m.category || '—')], ['Expense ratio', m.erPct != null ? fmt.w(m.erPct) : '—'], ['Assets', m.aum ? '$' + fmt.big(m.aum) : '—'], ['Yield', m.yield != null ? fmt.w(m.yield > 1 ? m.yield : m.yield * 100) : '—'], ['Beta (3Y)', fmt.x(m.beta3y)], ['History from', st ? st.first : '—']].map(([k, v]) => `<div>${k}<b>${v}</b></div>`).join('')}</div></div>
-  <div class="grid g2" data-fgrid><div class="card" data-fsec="trail"><h2>Trailing returns</h2><div class="tbl-wrap"><table class="t"><tr>${['1M', '3M', 'YTD', '1Y', '3Y*', '5Y*', '10Y*'].map(x => `<th>${x}</th>`).join('')}</tr><tr>${st ? ['m1', 'm3', 'ytd', 'y1', 'y3', 'y5', 'y10'].map(k => `<td class="${cls(st[k])}">${fmt.pct(st[k], 1)}</td>`).join('') : ''}</tr></table></div><div class="tiny muted">*annualized · total return</div><div id="fChart" style="height:220px;margin-top:10px"></div></div>
+  <div class="card" data-fsec="last"><h2>Latest distributions</h2><div id="fs_last"><p class="muted small">Loading…</p></div></div>
+  <div class="grid g2" data-fgrid><div class="card" data-fsec="trail"><h2>Trailing returns ${mi('ret.period')}</h2><div class="tbl-wrap"><table class="t"><tr>${['1M', '3M', 'YTD', '1Y', '3Y*', '5Y*', '10Y*'].map(x => `<th>${x}</th>`).join('')}</tr><tr>${st ? ['m1', 'm3', 'ytd', 'y1', 'y3', 'y5', 'y10'].map(k => `<td class="${cls(st[k])}">${fmt.pct(st[k], 1)}</td>`).join('') : ''}</tr></table></div><div class="tiny muted">*annualized · total return</div><div id="fChart" style="height:220px;margin-top:10px"></div></div>
   <div class="card" data-fsec="sector"><h2>Sector mix</h2><div id="fSec"></div></div></div>
   <div class="card" data-fsec="cal"><div class="row between" style="flex-wrap:wrap;gap:6px"><h2>Calendar-year returns <span class="tiny muted">every year on record</span></h2><div class="row"><span class="tiny muted">vs</span><input class="in" id="fCyB" style="width:110px;padding:4px 8px;text-transform:uppercase" placeholder="Benchmark"><button class="btn sm" id="fCyGo">Compare</button></div></div><div id="fCY"><p class="muted small">Loading…</p></div></div>
   ${fundSecHTML()}
@@ -1210,7 +1632,7 @@ async function vFunds(t) {
   fundCalYears(t, m);
   if ($('#fTrack')) $('#fTrack').onclick = () => { WS.holdingsTrack.push(t); saveWS(); toast(GH.ok() ? 'Tracking — holdings arrive after the next morning run' : 'Added. Turn on GitHub sync in Settings so the data robot picks it up.'); vFunds(t); };
   const s = await prices(t);
-  if (s) new Chart($('#fChart')).set({ log: true, x: s.d.slice(periodStart(s.d, 'y5')), series: [{ name: t, y: s.ac.slice(periodStart(s.d, 'y5')), type: 'area' }], yfmt: v => v.toFixed(0) });
+  if (s) new Chart($('#fChart')).set({ log: true, x: s.d.slice(periodStart(s.d, 'y5')), series: [{ name: t, y: s.c.slice(periodStart(s.d, 'y5')), mp: s.c.slice(periodStart(s.d, 'y5')), mt: s.ac.slice(periodStart(s.d, 'y5')), type: 'area' }], yfmt: v => v.toFixed(0) });   // plots the market price; a selected range shows price change and total return
   const fh = await holdingsOf(t);
   fundDeep(t, fh);
   $('#fAlert').onclick = () => { if ((WS.alerts || []).some(a => a.type === 'holdings' && a.t === t)) return toast('Already alerting on ' + t); addAlert({ type: 'holdings', t, v: 0.25 }); if (!isTracked) { WS.holdingsTrack.push(t); saveWS(); } };
@@ -1224,7 +1646,7 @@ async function vFunds(t) {
     if (!fh) { $('#fH').innerHTML = `<p class="muted small">No holdings file yet${isTracked ? ' — it loads after the next morning data run' : '. Tap "Track holdings daily"'}.</p>`; return; }
     const q = ($('#fFilter').value || '').toLowerCase();
     const rows = fh.holdings.filter(x => !q || (x.tk + ' ' + x.nm + ' ' + (x.sec || '')).toLowerCase().includes(q));
-    $('#fHTitle').innerHTML = `Holdings <span class="muted" style="text-transform:none;letter-spacing:0">${fh.n} positions · as of ${esc(fh.asOf)} · ${esc(fh.source)}${fh.complete ? '' : ' · top holdings only'}</span>`;
+    $('#fHTitle').innerHTML = `Holdings <span class="muted" style="text-transform:none;letter-spacing:0">${fh.n} positions · fetched ${esc(fh.asOf)} · ${esc(fh.source)}${fh.priced ? ` · weights of ${fh.priced.n} priced lines updated to ${esc(fh.priced.at)} closes` : ''}${fh.complete ? '' : ' · top holdings only'}</span>`;
     $('#fH').innerHTML = `<table class="t"><tr><th class="l">#</th><th class="l">Holding</th><th>Weight</th><th class="hide-sm">Shares</th><th class="l hide-sm">Sector</th></tr>${rows.slice(0, 500).map((x, i) => `<tr class="click hrow" data-tk="${esc(x.tk || '')}" data-nm="${esc(x.nm || '')}" title="Tap for weight history and other funds that hold it"><td class="muted">${i + 1}</td><td class="txt l">${x.tk ? tkLink(x.tk) : ''} <span class="muted small">${esc(x.nm)}</span></td><td>${fmt.w(x.w)}</td><td class="hide-sm">${x.sh ? fmt.big(x.sh) : ''}</td><td class="txt l small muted hide-sm">${esc(x.sec || '')}</td></tr>`).join('')}</table>`;
   };
   const wireH = () => $$('#fH tr.hrow').forEach(tr => tr.onclick = e => { if (e.target.closest('a')) return; holdingHistory(t, tr.dataset.tk, tr.dataset.nm); });
@@ -1283,27 +1705,37 @@ function vSettings() {
   const st = D.status || {};
   main().innerHTML = `<h1>Settings &amp; data</h1><div id="dsCard"></div>
   <div class="grid g2"><div>
-  <div class="card"><h2>Live data in this browser</h2><p class="small">Your <b>FMP</b> key here turns on real-time and pre/after-market quotes for everything (stocks, ETFs, fund NAVs, indexes, futures), symbol search across all US listings, and live company / fund research for <i>any</i> ticker — not just the ones the robot tracks. Without it, pages use the robot's files (quotes every 15 minutes, research nightly).</p>
+  <div class="card"><h2>Live data in this browser</h2><p class="small">Your <b>FMP</b> key here turns on real-time and pre/after-market quotes for everything (stocks, ETFs, fund NAVs, indexes, futures), symbol search across all US listings, and live company / fund research for <i>any</i> ticker — not just the ones the robot tracks. Without it, pages use the robot's files${feed(' (quotes every 15 minutes, research nightly)', ', and company research, the screener, calendars, smart money and filings stay hidden')}.</p>
     <div class="row"><input class="in" id="sFmp" type="password" placeholder="FMP API key" value="${esc(WS.settings.fmp || '')}" style="flex:1"><button class="btn pri" id="sFmpSave">Save</button><button class="btn" id="sFmpTest">Test</button></div>
     <p class="tiny muted" id="sFmpMsg">financialmodelingprep.com → Dashboard → API key. It's stored only in this browser's local storage — never synced to GitHub. Add it once on your phone and once on your work computer.</p>
     <p class="small" style="margin-top:12px"><b>Massive</b> options key (formerly Polygon.io) — dealer gamma, open interest and options flow on Market mechanics</p>
     <div class="row"><input class="in" id="sMv" type="password" placeholder="Massive API key" value="${esc(WS.settings.massive || '')}" style="flex:1"><button class="btn pri" id="sMvSave">Save</button><button class="btn" id="sMvTest">Test</button></div>
     <p class="tiny muted" id="sMvMsg">massive.com → Dashboard → API keys. Options Starter or higher is needed for the chain snapshot. Stored only in this browser, never synced.</p>
-    <p class="small" style="margin-top:12px"><b>Finnhub</b> (backup, used only when there's no FMP key here)</p>
+    <p class="small" style="margin-top:12px"><b>Tradytics</b> key — options flow (sweeps &amp; splits, bought vs sold, opening orders) and ready-made dealer gamma, walls and flip for about 2,500 tickers</p>
+    <div class="row"><input class="in" id="sTy" type="password" placeholder="Tradytics API key (tdy_…)" value="${esc(WS.settings.tradytics || '')}" style="flex:1" autocapitalize="off" autocorrect="off" spellcheck="false"><button class="btn pri" id="sTySave">Save</button><button class="btn" id="sTyTest">Test</button></div>
+    <p class="tiny muted" id="sTyMsg">tradytics.com → Developer → <a href="https://tradytics.com/developer/keys" target="_blank" rel="noopener">API keys</a> (give the key the <i>options</i> scope). Free plan: 50 calls a day, 5 a minute, previous session's data — answers are kept 15 minutes (flow 5) so reloading doesn't spend calls; a Dealer gamma load uses 3–4. Shows on Market mechanics › Options flow, and as a source on Dealer gamma next to Massive. Stored only in this browser, never synced.</p>
+    <p class="small" style="margin-top:12px"><b>Finnhub</b> ${feed("(backup, used only when there's no FMP key here)", "— real-time stock and ETF quotes and ticker search")}</p>
     <div class="row"><input class="in" id="sFh" type="password" placeholder="Finnhub API key" value="${esc(WS.settings.finnhub)}" style="flex:1"><button class="btn pri" id="sFhSave">Save</button></div>
     <p class="tiny muted"><b>Tiingo key:</b> not entered here — it lives in your GitHub repo as the secret <code>TIINGO_API_KEY</code>, where the data robot uses it for daily prices. ${D.status && D.status.prices ? 'Last price run: ' + esc(new Date(D.status.prices.at).toLocaleString()) + '.' : ''}</p></div>
-  <div class="card"><h2>GitHub connection</h2><p class="small">Turns on two things: <b>instant loading</b> of any ticker you type (the app asks your repo's data robot to fetch it, about a minute), and <b>syncing</b> your models and watchlists between your phone and work computer. Create a fine-grained token at GitHub → Settings → Developer settings → Fine-grained tokens, limited to <i>only</i> the dmwp-research repo, with <i>Contents: read &amp; write</i>. It's stored only in this browser.</p>
+  <div class="card"><h2>GitHub connection</h2><p class="small">Turns on two things: <b>instant loading</b> of any ticker you type (the app asks your repo's data robot to fetch it, about a minute), and <b>syncing</b> your models and watchlists between your phone and work computer. Create a fine-grained token at GitHub → Settings → Developer settings → Fine-grained tokens, limited to <i>only</i> ${EDITION === 'free' ? 'your private copy, with <i>Actions, Contents, Secrets and Workflows: read &amp; write</i>' : ''}. It's stored only in this browser.</p>
     <div class="grid g2"><input class="in" id="gOwner" placeholder="GitHub username" value="${esc(g.owner)}" autocapitalize="off" autocorrect="off" spellcheck="false"><input class="in" id="gRepo" placeholder="repo name" value="${esc(g.repo)}" autocapitalize="off" autocorrect="off" spellcheck="false"></div>
     <div class="row" style="margin-top:8px"><input class="in" id="gTok" type="password" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="github_pat_…" value="${esc(g.token)}" style="flex:1"><label class="small"><input type="checkbox" id="gAuto" ${g.auto ? 'checked' : ''}> auto-save</label></div>
     <div class="row" style="margin-top:8px"><button class="btn pri" id="gSave">Save</button><button class="btn" id="gPull">Sync now</button></div></div>
+  <div class="card" ${EDITION === 'free' ? 'style="display:none"' : ''}><h2>Data protection</h2>
+    <p class="small">Market data from FMP and other licensed sources, your models and Jeeves' memory are <b>sealed</b> (encrypted) in your GitHub repo, so the public repo and website show only scrambled files. This device opens them with your <b>data key</b>; the data robot has the same key as the <code>DATA_KEY</code> secret. Keep a copy of the key in your password manager — without it nobody, including you, can read the sealed files.</p>
+    <p class="small" id="dkStat">Checking…</p>
+    <div class="row" style="margin-top:8px;flex-wrap:wrap;gap:6px"><input class="in" id="dkIn" type="password" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Paste your data key (44 characters)" style="flex:1;min-width:220px"><button class="btn" id="dkSave">Use this key</button></div>
+    <div class="row" style="margin-top:8px;flex-wrap:wrap;gap:6px"><button class="btn pri" id="dkNew">Create a key and turn on sealing</button><button class="btn" id="dkShow">Show this device's key</button><button class="btn" id="dkDel">Remove key from this device</button></div>
+    <p class="tiny muted" id="dkMsg"></p></div>
   <div class="card"><h2>Data safety</h2>
     <p class="small" id="sSafe"></p>
     <p class="tiny muted">Your models and watchlists live in three places: this device, your GitHub repo (every save is a permanent, dated version in its history), and the rolling version list below. Syncing merges the two devices item by item, so an edit on one never wipes out an edit on the other.</p>
     <details><summary class="small">Version history on this device (${(LS.get('dmwp:wshist', [])).length})</summary><table class="t small">${LS.get('dmwp:wshist', []).slice().reverse().map((h, i, arr) => `<tr><td class="txt l">${esc(new Date(h.at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }))}</td><td class="txt l muted">${esc(h.label)}</td><td class="txt l">${h.data.models.length} models · ${h.data.watchlists.length} lists</td><td><button class="btn sm" data-restore="${arr.length - 1 - i}">Restore</button></td></tr>`).join('')}</table></details>
     ${GH.ok() ? `<p class="tiny muted">Older versions: <a href="https://github.com/${esc(g.owner)}/${esc(g.repo)}/commits/${esc(g.branch || 'main')}/config/workspace.json" target="_blank" rel="noopener">every saved copy on GitHub →</a></p>` : ''}</div>
-  <div class="card"><h2>Appearance &amp; backup</h2><div class="row" style="margin-bottom:10px;align-items:center"><label class="small muted">Time zone for times shown</label><select class="in sm" id="sTz">${[['auto', `This device (${Intl.DateTimeFormat().resolvedOptions().timeZone || '?'})`], ['America/New_York', 'Eastern — market time'], ['America/Chicago', 'Central'], ['America/Denver', 'Mountain'], ['America/Phoenix', 'Arizona'], ['America/Los_Angeles', 'Pacific'], ['America/Anchorage', 'Alaska'], ['Pacific/Honolulu', 'Hawaii'], ['UTC', 'UTC']].map(([k, l]) => `<option value="${k}" ${LS.get('dmwp:tz', 'auto') === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select><span class="tiny muted">Chart times, quote stamps and session hours. Saved on this device. Market logic (sessions, closes) always runs on exchange time.</span></div><div class="row"><div class="seg" id="sTheme">${[['light', 'Light (brand)'], ['dark', 'Terminal (dark)']].map(([k, l]) => `<button data-k="${k}" class="${WS.settings.theme === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>
+  <div class="card"><h2>Appearance &amp; backup</h2><div class="row" style="margin-bottom:10px;align-items:center;gap:8px;flex-wrap:wrap"><label class="small muted" for="sHdr">Header buttons (↻ ⚙) on this device</label><select class="in sm" id="sHdr">${[['auto', 'Auto (left on touch screens)'], ['left', 'Left, next to the logo'], ['right', 'Right corner']].map(([v, l]) => `<option value="${v}" ${LS.get('dmwp:hdrpos', 'auto') === v ? 'selected' : ''}>${l}</option>`).join('')}</select><span class="tiny muted">Keeps them clear of the Dynamic Island / camera. Settings is also in the bottom bar, in More, and on the , key.</span></div><div class="row" style="margin-bottom:10px;align-items:center"><label class="small muted">Time zone for times shown</label><select class="in sm" id="sTz">${[['auto', `This device (${Intl.DateTimeFormat().resolvedOptions().timeZone || '?'})`], ['America/New_York', 'Eastern — market time'], ['America/Chicago', 'Central'], ['America/Denver', 'Mountain'], ['America/Phoenix', 'Arizona'], ['America/Los_Angeles', 'Pacific'], ['America/Anchorage', 'Alaska'], ['Pacific/Honolulu', 'Hawaii'], ['UTC', 'UTC']].map(([k, l]) => `<option value="${k}" ${LS.get('dmwp:tz', 'auto') === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select><span class="tiny muted">Chart times, quote stamps and session hours. Saved on this device. Market logic (sessions, closes) always runs on exchange time.</span></div><div class="row"><div class="seg" id="sTheme">${[['auto', 'Auto (match device)'], ['light', 'Light (brand)'], ['dark', 'Terminal (dark)']].map(([k, l]) => `<button data-k="${k}" class="${((WS.settings.theme === 'dark' || (WS.settings.theme === 'light' && WS.settings.themePicked)) ? WS.settings.theme : 'auto') === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>
+    <div class="row" style="margin-top:10px;align-items:center;gap:8px;flex-wrap:wrap"><span class="small muted">App version <code>${esc(BUILD || 'dev')}</code></span><button class="btn sm" id="sUpd">Check for update</button><span class="tiny muted" id="sUpdMsg">Home-screen icons keep their own copy of the page; this (and the "Tap to update" bar) loads the newest one.</span></div>
     <div class="row" style="margin-top:10px"><button class="btn" id="sExp">Back up to file</button><label class="btn">Restore from file<input type="file" id="sImp" accept=".json" hidden></label><button class="btn danger" id="sReset">Reset to samples</button></div></div>
-  </div><div>
+  ${jvSettingsHTML()}</div><div>
   <div class="card"><h2>Data status</h2><div class="tbl-wrap"><table class="t small wrapt" style="table-layout:auto;word-break:break-word"><tr><td class="txt">Mode</td><td class="txt l"><b>${D.mode === 'demo' ? 'Demo (synthetic data)' : 'Live (GitHub data robot)'}</b></td></tr>
     ${['prices', 'intraday', 'holdings', 'macro'].map(k => `<tr><td class="txt">${k}</td><td class="txt l">${st[k] ? esc(new Date(st[k].at).toLocaleString()) + (st[k].missing && st[k].missing.length ? ` · missing: ${esc(st[k].missing.join(', '))}` : '') : '—'}</td></tr>`).join('')}
     ${st.health ? `<tr><td class="txt">Health check</td><td class="txt l ${st.health.ok ? 'up' : 'down'}">${st.health.ok ? '✓ all checks passed' : '⚠ ' + esc(st.health.problems.slice(0, 4).join(' · '))} <span class="muted">(${esc(new Date(st.health.at).toLocaleString())})</span></td></tr>` : ''}
@@ -1311,24 +1743,54 @@ function vSettings() {
     <tr><td class="txt">Tickers loaded</td><td class="txt l">${D.universe.size}</td></tr><tr><td class="txt">Funds with holdings</td><td class="txt l">${Object.keys(D.hindex || {}).length}</td></tr></table></div>
     ${st.holdings && st.holdings.log ? `<details style="margin-top:8px"><summary class="small">Holdings run log</summary><table class="t small">${st.holdings.log.map(x => `<tr><td>${esc(x.t)}</td><td class="txt l ${x.ok ? 'up' : 'down'}">${x.ok ? `${esc(x.src)} · ${x.n} holdings · ${x.events} changes` : esc((x.err || []).join(' | '))}</td></tr>`).join('')}</table></details>` : ''}</div>
   <div class="card"><h2>Where the data comes from</h2><div class="tbl-wrap"><table class="t small wrapt" style="table-layout:auto;word-break:break-word">
-    <tr><td class="txt l">Daily prices, NAVs, total return, dividends, splits</td><td class="txt l">FMP (checked against history on file) · Tiingo, then Yahoo, only if FMP fails a ticker</td></tr>
+    ${feed(`<tr><td class="txt l">Daily prices, NAVs, total return, dividends, splits</td><td class="txt l">FMP (checked against history on file) · Tiingo, then Yahoo, only if FMP fails a ticker</td></tr>
     <tr><td class="txt l">Intraday 5-min bars, futures board</td><td class="txt l">FMP every 15 min · Yahoo backup (and yen futures)</td></tr>
     <tr><td class="txt l">Real-time + pre/after-market quotes</td><td class="txt l">FMP (robot every 15 min; live with the key above)</td></tr>
     <tr><td class="txt l">Fund holdings, sectors, countries, expense ratio, AUM, inception</td><td class="txt l">FMP · issuer files as backup</td></tr>
     <tr><td class="txt l">Fund category, asset mix, bond credit quality / duration</td><td class="txt l">Yahoo (FMP doesn't publish these)</td></tr>
     <tr><td class="txt l">Treasury yields</td><td class="txt l">FMP · FRED backup</td></tr>
-    <tr><td class="txt l">Company research, calendars, economy, screener, Congress / insiders / 13F</td><td class="txt l">FMP</td></tr>
+    <tr><td class="txt l">Company research, calendars, economy, screener, Congress / insiders / 13F</td><td class="txt l">FMP</td></tr>`, freeSourceRows())}
     <tr><td class="txt l">Bond / Treasury CUSIPs</td><td class="txt l">TreasuryDirect, OpenFIGI (FMP covers stock &amp; fund CUSIPs only)</td></tr>
-    <tr><td class="txt l">Hyperliquid perps</td><td class="txt l">Hyperliquid's own API</td></tr></table></div>
-    <p class="tiny muted">FMP is a licensed commercial feed. Even so, for client-facing material follow RBC compliance on approved data sources.</p></div>
+    <tr><td class="txt l">Hyperliquid perps</td><td class="txt l">Hyperliquid's own API</td></tr>
+    <tr><td class="txt l">Options: dealer gamma, options flow</td><td class="txt l">Massive and/or Tradytics, with your keys, live in this browser (never saved to the repo)</td></tr></table></div>
+    <p class="tiny muted">${feed('FMP is a licensed commercial feed. Even so, keep anything client-facing to approved data sources.', 'Free feeds are for personal use, can be delayed and can break. Check important figures against the fund company or your broker, and follow your own firm\'s policies on approved data sources.')}</p></div>
   </div></div>`;
   $('#sMvSave').onclick = () => { WS.settings.massive = $('#sMv').value.trim(); saveWS(false); MV.host = null; toast('Saved'); };
   $('#sMvTest').onclick = async () => { WS.settings.massive = $('#sMv').value.trim(); MV.host = null; const m = $('#sMvMsg'); m.textContent = 'Testing…';
     try { const j = await MV.get('/v3/snapshot/options/SPY', { limit: 1 }); const r = (j.results || [])[0]; m.innerHTML = r ? `<span class="up">✓ Working</span> — option chain snapshot OK (${esc(r.details && r.details.ticker || '')}${isNum(r.open_interest) ? ', open interest ' + r.open_interest.toLocaleString() : ''}). Click Save to keep it.` : '<span class="down">✕ Connected, but no contracts came back.</span>'; }
     catch (e) { m.innerHTML = String(e.message).startsWith('AUTH') ? `<span class="down">✕ Massive refused: ${esc(e.message.slice(5))}</span> — the chain snapshot needs Options Starter or higher.` : `<span class="down">✕ ${esc(e.message)}</span>`; } };
+  $('#sUpd').onclick = async () => { const m = $('#sUpdMsg'); m.textContent = 'Checking…'; const r = await UPD.check(true);
+    m.innerHTML = r === 'new' ? '<span class="up">A newer version is posted — tap “Tap to update” below.</span>' : r === 'same' ? '✓ You have the newest version.' : 'Couldn\'t check right now. <a href="#" id="sUpdForce">Reload anyway</a>';
+    const f = $('#sUpdForce'); if (f) f.onclick = e => { e.preventDefault(); UPD.go(); }; };
+  $('#sTySave').onclick = () => { WS.settings.tradytics = $('#sTy').value.trim(); saveWS(false); toast('Saved'); };
+  $('#sTyTest').onclick = async () => { WS.settings.tradytics = $('#sTy').value.trim(); const m = $('#sTyMsg'); m.textContent = 'Testing…';
+    try { const j = await TY.get('/options/exposure', { symbol: 'SPY', greek: 'gamma', by: 'strike', limit: 1 }, 0); const d = j.data || j, lv = d.levels || {};
+      m.innerHTML = `<span class="up">✓ Working</span> — SPY dealer gamma${d.date ? ' for ' + esc(dshort(d.date)) : ''}${isNum(lv.flip) ? ', flip ' + fmt.p(lv.flip) : ''}${isNum(lv.call_wall) ? ', call wall ' + fmt.p(lv.call_wall, 0) : ''}. ${esc(TY.useText())}. Click Save to keep it.`; }
+    catch (e) { m.innerHTML = `<span class="down">✕</span> ${TY.errHTML(e)}`; } };
   $('#sFhSave').onclick = () => { WS.settings.finnhub = $('#sFh').value.trim(); saveWS(false); D.quotes = {}; toast('Saved'); };
+  jvSettingsWire();
   $('#sFmpSave').onclick = () => { WS.settings.fmp = $('#sFmp').value.trim(); saveWS(false); D.quotes = {}; FMPX._c.clear(); toast('Saved'); };
   $('#sFmpTest').onclick = async () => { WS.settings.fmp = $('#sFmp').value.trim(); FMPX._c.clear(); const q = await FMPX.one('quote', { symbol: 'SPY' }, 0); $('#sFmpMsg').innerHTML = q && q.price ? `<span class="up">✓ Working</span> — SPY ${fmt.p(q.price)} real-time. Click Save to keep it.` : `<span class="down">✕ ${esc((FMPX.health && FMPX.health.why) || 'No answer from FMP with that key.')}</span>`; };
+  const dkStat = async () => {
+    const el = $('#dkStat'); if (!el) return;
+    let sealed = null; try { const r = await fetch('data/status.json?t=' + Date.now(), { cache: 'no-store' }); if (r.ok) sealed = VAULT.isSealed(await r.text()); } catch (e) { }
+    const k = VAULT.key(); let ok = null;
+    if (k && sealed) { try { await getJSON('data/status.json'); ok = true; } catch (e) { ok = false; } }
+    el.innerHTML = `Repo data: <b>${sealed === null ? 'unknown' : sealed ? 'sealed' : 'not sealed yet (public)'}</b> · This device: <b>${!k ? 'no key' : ok === false ? 'key does not match' : 'key saved'}</b>${sealed === false && k ? ' — sealing starts on the robot\'s next run once the DATA_KEY secret is set' : ''}`;
+  };
+  dkStat();
+  const dkMsg = t => { const m = $('#dkMsg'); if (m) m.textContent = t; };
+  $('#dkSave').onclick = async () => { const k = $('#dkIn').value.trim(); try { if (VAULT.b64.dec(k).length !== 32) throw 0; } catch (e) { return dkMsg('That is not a data key (it should be 44 characters ending in =).'); } VAULT.setKey(k); $('#dkIn').value = ''; if (D.mode === 'locked') { dkMsg('Key saved. Opening your data…'); return setTimeout(() => location.reload(), 400); } dkMsg('Key saved on this device.'); dkStat(); };
+  $('#dkShow').onclick = () => { const k = VAULT.key(); if (!k) return dkMsg('No key on this device.'); $('#dkIn').type = 'text'; $('#dkIn').value = k; dkMsg('Copy it into your password manager, or paste it on your other devices. Clear the box when done.'); };
+  $('#dkDel').onclick = async () => { if (!(await sure('Remove the data key from this device? Sealed data will stop loading here until you paste the key again.'))) return; VAULT.setKey(''); dkMsg('Removed from this device.'); dkStat(); };
+  $('#dkNew').onclick = async () => {
+    if (VAULT.key() && !(await sure('This device already has a key. A new key replaces the robot\'s key too, and files sealed with the old key will need the old key. Continue?'))) return;
+    if (!GH.ok()) return dkMsg('Connect GitHub above first (the token also needs "Secrets: Read and write") so the robot gets the key.');
+    const k = VAULT.newKey();
+    try { await ghSecret('DATA_KEY', k); } catch (e) { return dkMsg('Could not save the key to GitHub: ' + e.message + '. Nothing was changed.'); }
+    VAULT.setKey(k); $('#dkIn').type = 'text'; $('#dkIn').value = k;
+    dkMsg('Done. The robot seals everything on its next daily run. Save this key in your password manager now, then paste it on your other devices.'); dkStat();
+  };
   $('#gSave').onclick = async () => { Object.assign(g, { owner: $('#gOwner').value.trim().toLowerCase(), repo: $('#gRepo').value.trim().toLowerCase(), token: $('#gTok').value.trim(), auto: $('#gAuto').checked }); saveWS(false);
     try { const t = await GH.test(); GH.lastErr = t.ok ? null : t.msg; syncDot(); toast(t.msg, t.ok ? 2600 : 9000); if (t.ok) GH.pull(true); } catch (e) { toast('Could not reach GitHub'); } };
   $('#gPull').onclick = async () => { await GH.pull(); };
@@ -1338,10 +1800,17 @@ function vSettings() {
     el.innerHTML += WSX.persisted === false ? '<br><span class="tiny muted">Tip: on iPhone, Share → Add to Home Screen so Safari never clears this app\'s storage.</span>' : ''; };
   safe();
   $$('[data-restore]').forEach(b => b.onclick = async () => { const h = LS.get('dmwp:wshist', [])[+b.dataset.restore]; if (h && await sure(`Restore the version from ${new Date(h.at).toLocaleString()}? Your current version is saved to the history first.`)) { WSX.restore(h.data); toast('Restored'); vSettings(); } });
+  $('#sHdr').onchange = e => { LS.set('dmwp:hdrpos', e.target.value); hdrSide(); toast('Header buttons moved'); };
   $('#sTz').onchange = e => { LS.set('dmwp:tz', e.target.value); toast('Time zone saved — reloading'); setTimeout(() => location.reload(), 400); };
-  $$('#sTheme button').forEach(b => b.onclick = () => { WS.settings.theme = b.dataset.k; saveWS(false); applyTheme(); vSettings(); });
-  $('#sExp').onclick = () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(GH.payload(), null, 1)], { type: 'application/json' })); a.download = 'dmwp-research-workspace.json'; a.click(); };
+  $$('#sTheme button').forEach(b => b.onclick = () => { WS.settings.theme = b.dataset.k; WS.settings.themePicked = b.dataset.k !== 'auto'; saveWS(false); applyTheme(); vSettings(); });
+  $('#sExp').onclick = () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(GH.payload(), null, 1)], { type: 'application/json' })); a.download = 'research-terminal-workspace.json'; a.click(); };
   $('#sImp').onchange = async e => { try { const js = JSON.parse(await e.target.files[0].text()); if (!Array.isArray(js.models) || !Array.isArray(js.watchlists)) throw 0; WSX.restore(js); toast('Imported — previous version kept in history'); vSettings(); } catch (err) { toast('Could not read that file'); } };
   $('#sReset').onclick = async () => { if (await sure('Replace your models and watchlists with the samples?')) { WSX.restore(JSON.parse(JSON.stringify(DEFAULT_WS))); toast('Reset — previous version kept in history'); vSettings(); } };
 }
-function applyTheme() { document.documentElement.dataset.theme = WS.settings.theme === 'dark' ? 'dark' : 'light'; }
+/* Theme: 'auto' follows the device's light/dark setting. Devices that never picked a theme get 'auto' (the old default was
+   'light', which made phones in dark mode force-darken the light page — washed-out numbers on colored cells). */
+function themeNow() { const t = WS.settings.theme; if (t === 'dark' || (t === 'light' && WS.settings.themePicked)) return t; return window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'; }
+function applyTheme() {
+  const t = themeNow(), el = document.documentElement; el.dataset.theme = t; el.style.colorScheme = t;
+  if (!applyTheme._mq && window.matchMedia) { applyTheme._mq = matchMedia('(prefers-color-scheme: dark)'); const f = () => { if (themeNow() !== el.dataset.theme) { applyTheme(); if (typeof route === 'function') try { route(); } catch (e) { } } }; applyTheme._mq.addEventListener ? applyTheme._mq.addEventListener('change', f) : applyTheme._mq.addListener(f); }
+}

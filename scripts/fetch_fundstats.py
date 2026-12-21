@@ -46,8 +46,10 @@ def num(v):
 
 
 def valuation(hold, ratios, metrics):
-    """hold: [{tk, w}] in % -> dict of fund-level stats over the covered stock weight."""
-    acc = {"ey": 0, "by": 0, "sy": 0, "cy": 0, "w": 0, "dy": 0, "roe": 0, "nm": 0, "mc": 0, "mcw": 0}
+    """hold: [{tk, w}] in % -> dict of fund-level stats over the covered stock weight.
+    Each ratio is a weighted harmonic mean over the holdings that HAVE that ratio (its own coverage weight); a holding
+    missing P/S must not count as zero sales yield, which would push the fund's P/S up."""
+    acc = {k: 0.0 for k in ("ey", "by", "sy", "cy", "w", "wy", "wb", "ws", "wc", "dy", "roe", "wr", "nm", "mc", "mcw")}
     caps = []
     for h in hold:
         t, w = (h.get("tk") or "").upper(), (h.get("w") or 0) / 100
@@ -58,14 +60,20 @@ def valuation(hold, ratios, metrics):
         if not pe and not pb:
             continue
         acc["w"] += w
-        acc["ey"] += w * (1 / pe if pe else 0)
-        acc["by"] += w * (1 / pb if pb and pb > 0 else 0)
-        acc["sy"] += w * (1 / ps if ps and ps > 0 else 0)
-        acc["cy"] += w * (1 / pcf if pcf and pcf > 0 else 0)
+        if pe:
+            acc["ey"] += w / pe; acc["wy"] += w           # a loss-maker's negative earnings yield counts, as in the index
+        if pb and pb > 0:
+            acc["by"] += w / pb; acc["wb"] += w
+        if ps and ps > 0:
+            acc["sy"] += w / ps; acc["ws"] += w
+        if pcf and pcf > 0:
+            acc["cy"] += w / pcf; acc["wc"] += w
         acc["dy"] += w * (num(r.get("dividendYieldTTM")) or 0)
         acc["nm"] += w * (num(r.get("netProfitMarginTTM")) or 0)
         if m:
-            acc["roe"] += w * (num(m.get("returnOnEquityTTM")) or 0)
+            roe = num(m.get("returnOnEquityTTM"))
+            if roe is not None:
+                acc["roe"] += w * roe; acc["wr"] += w
             mc = num(m.get("marketCap"))
             if mc and mc < 8e12:              # larger than any company on earth = a foreign-currency or bad value; skip it
                 acc["mc"] += w * mc; acc["mcw"] += w; caps.append((mc, w))
@@ -79,10 +87,10 @@ def valuation(hold, ratios, metrics):
             run += w
             if run >= half:
                 med = mc; break
-    inv = lambda y: round(W / y, 2) if y > 0 else None
-    return {"pe": inv(acc["ey"]), "pb": inv(acc["by"]), "ps": inv(acc["sy"]), "pcf": inv(acc["cy"]),
+    inv = lambda y, cw: round(cw / y, 2) if y > 0 and cw > 0 else None
+    return {"pe": inv(acc["ey"], acc["wy"]), "pb": inv(acc["by"], acc["wb"]), "ps": inv(acc["sy"], acc["ws"]), "pcf": inv(acc["cy"], acc["wc"]),
             "wMcap": round(acc["mc"] / acc["mcw"]) if acc["mcw"] else None, "medMcap": med,
-            "roe": round(acc["roe"] / W, 4), "netMargin": round(acc["nm"] / W, 4), "hDivYield": round(acc["dy"] / W, 5),
+            "roe": round(acc["roe"] / acc["wr"], 4) if acc["wr"] else None, "netMargin": round(acc["nm"] / W, 4), "hDivYield": round(acc["dy"] / W, 5),
             "statsCov": round(W * 100, 1), "statsSrc": "FMP holdings x TTM ratios"}
 
 
@@ -143,12 +151,27 @@ def beta3y(t, spy_m):
     return round(sum((a - mx) * (b - my) for a, b in zip(x, y)) / var, 3) if var else None
 
 
+def ntm_eps(rows, today):
+    """Next-twelve-months EPS from annual consensus: the rest of the fiscal year in progress plus the matching part of
+    the next one (the usual forward P/E basis). The old code divided by the fiscal year in progress alone, so in
+    December a calendar-year company's 'forward' P/E used EPS for the year just ending."""
+    ests = sorted([(dt.date.fromisoformat(str(r.get("date"))[:10]), num(r.get("epsAvg"))) for r in rows
+                   if r.get("date") and num(r.get("epsAvg")) is not None], key=lambda x: x[0])
+    fut = [(d, e) for d, e in ests if d > today]
+    if not fut:
+        return None
+    (d0, e0) = fut[0]
+    left = min(1.0, max(0.0, (d0 - today).days / 365.25))      # share of the current fiscal year still ahead
+    if left >= 0.999 or len(fut) < 2:
+        return e0 if left >= 0.999 else None
+    return left * e0 + (1 - left) * fut[1][1]
+
+
 def fpe(t, price):
-    rows = fmp.get("analyst-estimates", symbol=t, period="annual", limit=4) or []
-    today = dt.date.today().isoformat()
-    nxt = sorted([r for r in rows if str(r.get("date", "")) > today and num(r.get("epsAvg"))], key=lambda r: r["date"])
-    if nxt and price and num(nxt[0]["epsAvg"]) > 0:
-        return round(price / num(nxt[0]["epsAvg"]), 2)
+    rows = fmp.get("analyst-estimates", symbol=t, period="annual", limit=6) or []
+    e = ntm_eps(rows, dt.date.today())
+    if e and price and e > 0:
+        return round(price / e, 2)
     return None
 
 

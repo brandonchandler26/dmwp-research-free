@@ -36,7 +36,7 @@ def role_tag(t):
         tags.append("C-suite")
     if re.search(r"director", t, re.I):
         tags.append("Director")
-    if re.search(r"10(\s*)%|ten percent", t, re.I):
+    if re.search(r"10\s*(%|percent)|ten percent", t, re.I):
         tags.append("10% owner")
     return tags or ["Insider"]
 
@@ -61,13 +61,18 @@ def aggregate(insiders, congress, scr, today):
             return dt.date.fromisoformat(str(x.get(k) or "")[:10])
         except ValueError:
             return None
-    ins = []
+    ins, seen = [], set()
     for x in insiders:
+        # the searched trades and the latest-trades feed overlap: count each Form 4 line once
+        k = (x.get("symbol"), x.get("reportingName"), x.get("transactionDate"), x.get("securitiesTransacted"), x.get("price"), x.get("transactionType"))
+        if k in seen:
+            continue
+        seen.add(k)
         tt = str(x.get("transactionType") or "")
         side = "B" if tt.startswith("P") else "S" if tt.startswith("S") else None
         d = d_of(x, "transactionDate")
         sh, px = x.get("securitiesTransacted") or 0, x.get("price") or 0
-        if not side or not d or not x.get("symbol") or sh <= 0:
+        if not side or not d or d > today or not x.get("symbol") or sh <= 0:      # a future trade date is a filing typo
             continue
         s = scr.get(x["symbol"]) or {}
         adv = s.get("avgVol") or 0
