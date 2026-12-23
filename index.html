@@ -2369,17 +2369,24 @@ function corrOf(a, b) { const n = Math.min(a.length, b.length); if (n < 3) retur
 /* Calendar-month returns. A month that holds only the window's starting close (e.g. a period starting Dec 31) has no
    returns in it and is not counted (it used to show up as a 13th month at 0%). */
 function monthlyOf(dates, val) { const o = []; let prev = val[0], cur = null, last = null, nObs = 0; dates.forEach((d, i) => { const m = d.slice(0, 7); if (cur && m !== cur) { if (nObs) o.push({ m: cur, r: last / prev - 1 }); prev = last; nObs = 0; } cur = m; last = val[i]; if (i > 0) nObs++; }); if (cur && nObs) o.push({ m: cur, r: last / prev - 1 }); return o; }
-/* ---- risk score (Research Terminal's own scale; not Nitrogen's Risk Number) ----
-   Score 1–99 = annualized volatility scaled linearly so 0% → 1 and 30% → 99 (a long-run S&P 500 at ~16% ≈ 53).
-   95% six-month range from the period's mean and volatility of daily returns, assuming normal returns:
-   mean×126 ± 1.96 × vol × √126 (log-free, simple). Actual best/worst six months from rolling 126-day windows. */
-function riskScore(bt) {
+/* ---- risk next to the S&P 500 (replaced the 1–99 score on Dec 22, 2026: its 30% ceiling was arbitrary, so all-stock models read 55–62) ----
+   rel  = the model's volatility ÷ SPY's volatility over the SAME days (1 = as bumpy as the S&P 500). Counts all movement.
+   beta = covariance ÷ SPY's variance = rel × correlation. Counts only the movement that lines up with the S&P 500.
+   95% six-month range: centered on what T-bills earned (rf ÷ 2), not on the period's own average return, so a strong stretch
+   doesn't make the range look safer: rf/2 ± 1.96 × daily σ × √126, assuming normal returns. Worst/best six months: rolling 126-day windows.
+   spx = { date: SPY total-return close }; a day counts only when SPY has both that date and the one before it. */
+function riskVsSpx(bt, spx, rf = 0) {
   const r = bt.r, n = r.length; if (n < 40) return null;
-  const mu = r.reduce((a, x) => a + x, 0) / n, sd = Math.sqrt(r.reduce((a, x) => a + (x - mu) ** 2, 0) / (n - 1)), vol = sd * Math.sqrt(252);
-  const score = Math.max(1, Math.min(99, Math.round(1 + vol / 0.30 * 98)));
-  const m6 = mu * 126, s6 = sd * Math.sqrt(126);
+  const sdOf = a => { const m = mean(a); return Math.sqrt(a.reduce((x, y) => x + (y - m) ** 2, 0) / (a.length - 1)); };
+  const sd = sdOf(r), vol = sd * Math.sqrt(252), mid = (rf || 0) / 2, half = 1.96 * sd * Math.sqrt(126);
   const roll = n >= 126 ? rollingRet(bt.val, 126) : [];
-  return { score, vol, lo: m6 - 1.96 * s6, hi: m6 + 1.96 * s6, mid: m6, worst6: roll.length ? Math.min(...roll) : null, best6: roll.length ? Math.max(...roll) : null, n6: roll.length };
+  const out = { vol, mid, lo: mid - half, hi: mid + half, worst6: roll.length ? Math.min(...roll) : null, best6: roll.length ? Math.max(...roll) : null, n6: roll.length, rel: null, beta: null, corr: null, volS: null, nS: 0 };
+  const A = [], S = []; if (spx && bt.dates) for (let i = 0; i < n; i++) { const p0 = spx[bt.dates[i]], p1 = spx[bt.dates[i + 1]]; if (p0 > 0 && p1 > 0) { A.push(r[i]); S.push(p1 / p0 - 1); } }
+  if (A.length >= 40) {
+    const ma = mean(A), ms = mean(S), sa = sdOf(A), ss = sdOf(S);
+    if (ss > 0) { const cov = A.reduce((x, a, i) => x + (a - ma) * (S[i] - ms), 0) / (A.length - 1); out.rel = sa / ss; out.beta = cov / (ss * ss); out.corr = sa > 0 ? cov / (sa * ss) : 0; out.volS = ss * Math.sqrt(252); out.nS = A.length; }
+  }
+  return out;
 }
 /* ordinary least squares with intercept: y (array), X (array of k columns, each an array). Returns alpha, betas,
    standard errors, t-stats and R². Solves the normal equations by Gauss-Jordan with partial pivoting. */
@@ -2706,6 +2713,7 @@ const METHOD = {
   'sharpe': { g: 'Risk', t: 'Sharpe ratio', src: 'Calculated', how: '(Annualized total return − average 13-week T-bill yield over the window) ÷ annualized volatility.', inputs: 'Dividend-adjusted closes; ^IRX (FMP)' },
   'sortino': { g: 'Risk', t: 'Sortino ratio', src: 'Calculated', how: '(Annualized return − T-bill) ÷ downside deviation (daily returns below the daily T-bill rate, × √252).', inputs: 'Dividend-adjusted closes; ^IRX' },
   'mdd': { g: 'Risk', t: 'Max drawdown', src: 'Calculated', how: 'Largest peak-to-trough fall in the dividend-adjusted price over the window.', inputs: 'Dividend-adjusted closes' },
+  'risk.spx': { g: 'Risk', t: 'Risk vs. the S&P 500 (Compare models)', src: 'Calculated', how: 'Total risk = the model\'s daily volatility ÷ SPY\'s over the same days (100% = as bumpy as the S&P 500). Beta = covariance ÷ SPY\'s variance, which equals total risk × correlation. 95% six-month range = half the period\'s average T-bill yield ± 1.96 × daily volatility × √126, assuming normal returns. Replaced a 1–99 score on Dec 22, 2026.', inputs: 'Model back-test returns, SPY dividend-adjusted closes, 13-week T-bill' },
   'beta': { g: 'Risk', t: 'Beta / correlation / capture', src: 'Calculated', how: 'Beta = covariance ÷ variance of the benchmark\'s returns over 3 years. Fund pages use 36 monthly total returns vs SPY; watchlists use aligned daily returns vs the chosen benchmark. Up/down capture = average fund return ÷ average benchmark return in up / down months.', inputs: 'Dividend-adjusted closes' },
   'calmar': { g: 'Risk', t: 'Calmar 3Y', src: 'Calculated', how: '3-year annualized return ÷ |3-year max drawdown|.', inputs: 'Dividend-adjusted closes' },
   // ---- fundamentals
@@ -6426,7 +6434,7 @@ function verVia(m, v) {
    Opened from Compare models › "Click Report". Same look as the single-model report, but every section shows the
    selected models next to each other, with a difference column against a base model (default: the first selected).
    All models run on one common window (runModels), so the numbers are directly comparable. */
-const CMPR_SECTIONS = [['glance', 'Changes at a glance'], ['stats', 'Key statistics'], ['riskscore', 'Risk score & expected range'], ['growth', 'Growth chart'], ['attrib', 'What drove the difference'], ['holdings', 'Holdings side by side'], ['calendar', 'Calendar-year returns'], ['rolling', 'Rolling returns'], ['drawdown', 'Drawdowns'], ['asset', 'Asset allocation'], ['sector', 'Sector exposure'], ['style', 'Style box & regions'], ['chars', 'Characteristics & cost'], ['top', 'Look-through holdings'], ['intersect', 'Stock intersection'], ['risk', 'Risk statistics'], ['riskc', 'Risk contribution'], ['factors', 'Factor exposures'], ['corr', 'Correlation & up/down months'], ['stress', 'Stress tests'], ['disc', 'Disclosures']];
+const CMPR_SECTIONS = [['glance', 'Changes at a glance'], ['stats', 'Key statistics'], ['riskscore', 'Risk vs. the S&P 500'], ['growth', 'Growth chart'], ['attrib', 'What drove the difference'], ['holdings', 'Holdings side by side'], ['calendar', 'Calendar-year returns'], ['rolling', 'Rolling returns'], ['drawdown', 'Drawdowns'], ['asset', 'Asset allocation'], ['sector', 'Sector exposure'], ['style', 'Style box & regions'], ['chars', 'Characteristics & cost'], ['top', 'Look-through holdings'], ['intersect', 'Stock intersection'], ['risk', 'Risk statistics'], ['riskc', 'Risk contribution'], ['factors', 'Factor exposures'], ['corr', 'Correlation & up/down months'], ['stress', 'Stress tests'], ['disc', 'Disclosures']];
 const CMPR_NEW = ['attrib', 'rolling', 'drawdown', 'style', 'chars', 'riskc', 'corr', 'riskscore', 'intersect', 'factors'];
 const CMPR_FACT = ['SPY', 'IWM', 'IWD', 'IWF', 'MTUM', 'QUAL', 'USMV', 'AGG'];
 const CMPR_TAX0 = { value: 1000000 };   // account value for dollar ranges (the switching-tax section was removed Dec 20, 2026)
@@ -6562,7 +6570,8 @@ async function cmpBuild(doc, ms, cfg, opts = {}) {
   const DC = on('attrib') ? runs.map(r => dollarContrib(r.bt)) : [];
   const RC = on('riskc') ? runs.map(r => riskContrib(r.bt, tgOf(r.m.holdings))) : [];
   const MO = runs.map(r => monthlyOf(r.bt.dates, r.bt.val)), MOB = monthlyOf(R.bb.dates, R.bb.val);
-  const RS = on('riskscore') ? [...runs.map(r => riskScore(r.bt)), riskScore(R.bb)] : [];
+  const SPX = {}; if (on('riskscore')) { const s = pending('SPY') ? null : await prices('SPY'); if (s) s.d.forEach((d, i) => { SPX[d] = s.ac[i]; }); }
+  const RS = on('riskscore') ? [...runs.map(r => riskVsSpx(r.bt, SPX, R.rf)), riskVsSpx(R.bb, SPX, R.rf)] : [];
   const TX = Object.assign({}, CMPR_TAX0, LS.get('dmwp:cmptax', {}));
   // factor regression on weekly returns: market = SPY − cash, size = IWM − SPY, value = IWD − IWF, momentum/quality/low vol = ETF − SPY, bonds = AGG − cash
   const FN = [['Market (stocks − cash)', 'mkt'], ['Size (small − large)', 'size'], ['Value (value − growth)', 'val'], ['Momentum', 'mom'], ['Quality', 'qual'], ['Low volatility', 'lowv'], ['Bonds (AGG − cash)', 'bond']];
@@ -6688,10 +6697,12 @@ async function cmpBuild(doc, ms, cfg, opts = {}) {
     },
     riskscore: () => {
       const nm = [...runs.map(r => r.m.name), 'Benchmark'], cc = [...col, '#8A93A3'], V = +TX.value || 1e6;
-      const bar = sc => `<div style="position:relative;height:10px;border-radius:5px;background:linear-gradient(90deg,#2E8B57,#D4AF37 50%,#C0392B);margin:6px 0 2px"><span style="position:absolute;left:calc(${sc}% - 7px);top:-4px;width:14px;height:18px;border-radius:4px;background:#00205B;border:2px solid #fff"></span></div><div class="tiny muted row between"><span>1 · conservative</span><span>99 · aggressive</span></div>`;
-      return sec('riskscore', 'Risk score & expected range', `<label class="small muted noprint">Account value <input class="in cmptax" data-k="value" type="number" step="10000" value="${V}" style="width:130px"></label><div class="grid g3">${RS.map((x, i) => !x ? '' : `<div class="card" style="margin:0;padding:12px;border:1px solid var(--line)"><div class="small">${dot(cc[i])}<b>${esc(short(nm[i], 34))}</b></div><div style="font-size:30px;font-weight:700;color:#00205B;margin-top:4px">${x.score}</div>${bar(x.score)}
-        <div class="kv" style="margin-top:8px"><div>Volatility<b>${fmt.pct(x.vol, 1, false)}</b></div><div>95% six-month range<b>${fmt.pct(x.lo, 1)} to ${fmt.pct(x.hi, 1)}</b></div><div>On ${usd(V)}<b>${dUsd(x.lo * V)} to ${dUsd(x.hi * V)}</b></div><div>Actual worst / best 6 months<b>${isNum(x.worst6) ? fmt.pct(x.worst6, 1) + ' / ' + fmt.pct(x.best6, 1) : '—'}</b></div></div></div>`).join('')}</div>`,
-        `Research Terminal's own score (not Nitrogen's Risk Number): annualized volatility over the period, scaled so 0% = 1 and 30% = 99 (a long-run S&P 500 at about 16% scores about 53). The 95% range is where the six-month return would land 19 times out of 20 if returns stayed like this period's (normal distribution: average ± 1.96 standard deviations); real markets have fatter tails, so the actual worst six months is shown beside it. Longer periods (5Y+) give steadier scores. Dollar range uses the account value in Tax cost of switching.`);
+      const bar = p => `<div style="position:relative;height:10px;border-radius:5px;background:linear-gradient(90deg,#2E8B57,#D4AF37 50%,#C0392B);margin:8px 0 2px"><span style="position:absolute;left:calc(50% - 1px);top:-3px;width:2px;height:16px;background:#5B6472"></span><span style="position:absolute;left:calc(${Math.max(0, Math.min(100, p * 50))}% - 7px);top:-4px;width:14px;height:18px;border-radius:4px;background:#00205B;border:2px solid #fff"></span></div><div class="tiny muted" style="display:grid;grid-template-columns:1fr auto 1fr"><span>0</span><span>100 · S&amp;P 500</span><span style="text-align:right">200+</span></div>`;
+      const p0 = x => (x * 100).toFixed(0) + '%', vS = (RS.find(x => x && isNum(x.volS)) || {}).volS, any = RS.some(Boolean);
+      return sec('riskscore', 'Risk vs. the S&P 500', !any ? '<p class="small muted">Needs at least 40 trading days in the period.</p>' : `<label class="small muted noprint">Account value <input class="in cmptax" data-k="value" type="number" step="10000" value="${V}" style="width:130px"></label><div class="grid g3">${RS.map((x, i) => !x ? '' : `<div class="card" style="margin:0;padding:12px;border:1px solid var(--line)"><div class="small">${dot(cc[i])}<b>${esc(short(nm[i], 34))}</b></div>
+        <div style="margin-top:4px"><span style="font-size:30px;font-weight:700;color:#00205B">${isNum(x.rel) ? p0(x.rel) : '—'}</span> <span class="small muted">of the S&amp;P 500's total risk</span></div>${isNum(x.rel) ? bar(x.rel) : ''}
+        <div class="kv" style="margin-top:8px"><div>Beta to the S&amp;P 500<b>${isNum(x.beta) ? x.beta.toFixed(2) : '—'}</b></div><div>If the S&amp;P falls 10%, roughly<b>${isNum(x.beta) ? fmt.pct(-0.1 * x.beta, 1) : '—'}</b></div><div>Correlation to the S&amp;P 500<b>${isNum(x.corr) ? x.corr.toFixed(2) : '—'}</b></div><div>Volatility<b>${fmt.pct(x.vol, 1, false)}</b></div><div>95% six-month range<b>${fmt.pct(x.lo, 1)} to ${fmt.pct(x.hi, 1)}</b></div><div>On ${usd(V)}<b>${dUsd(x.lo * V)} to ${dUsd(x.hi * V)}</b></div><div>Worst / best 6 months in this period<b>${isNum(x.worst6) ? fmt.pct(x.worst6, 1) + ' / ' + fmt.pct(x.best6, 1) : '—'}</b></div></div></div>`).join('')}</div>`,
+        `Total risk = the model's volatility ÷ the S&P 500's (SPY${isNum(vS) ? ', ' + fmt.pct(vS, 1, false) : ''}) over the same days; it counts every swing. Beta = total risk × correlation; it counts only the part that moves with the S&P 500, so it looks low for bonds, gold or alternatives that swing on their own. The 95% range uses this period's volatility and is centered on what T-bills earned (${fmt.pct((R.rf || 0) / 2, 1)} per six months), not on the period's own return, and it assumes normal returns; real markets have fatter tails, so compare it with the worst six months and the stress tests. A calm period understates all of these. Not Nitrogen's Risk Number.`);
     },
     intersect: () => {
       if (!IX || !IX.funds.length) return sec('intersect', 'Stock intersection', '<p class="small muted">No fund holdings files for these models.</p>');
@@ -13422,7 +13433,7 @@ const FIND = [
   ['Model correlation, up/down months, characteristics & cost', 'Models › Compare › Side by side', '#/models/compare', 'correlation matrix up months down months batting average yield income cost per million pe style box regions', {}],
   ['What-if model (edit weights live, compare side by side)', 'Models › Compare › What-if', '#/models/compare', 'what if sandbox hypothetical proposed change weights test live', {}],
   ['Stock intersection / fund overlap matrix', 'Models › Compare › Side by side', '#/models/compare', 'overlap intersection duplicate holdings same stocks funds', {}],
-  ['Risk score & 95% six-month range', 'Models › Compare › Side by side', '#/models/compare', 'risk number score range expected loss six month', {}],
+  ['Risk vs. the S&P 500: total risk, beta, 95% six-month range', 'Models › Compare › Side by side', '#/models/compare', 'risk number score beta sp500 volatility range expected loss six month', {}],
   ['Factor exposures & factor scenarios (compare models)', 'Models › Compare › Side by side', '#/models/compare', 'factor regression beta size value momentum quality low volatility scenario shock', {}],
   ['Saved comparisons (snapshots)', 'Models › Compare › Saved comparisons', '#/models/compare', 'saved snapshot archive history since saved decision', {}],
   ['Watchlist of a model\'s top stocks (50% of its stocks, or over 1%) · top stocks over time', 'Models › model › Holdings', '#/models', 'watchlist stocks over 1% look through biggest positions market cap over time concentration share of portfolio', {}],
@@ -13764,7 +13775,7 @@ function setupSearch() {
    A home-screen (Add to Home Screen) copy of the site keeps its own cached page and has no pull-to-refresh, so after a
    deploy it can keep showing the old version. build.py stamps BUILD into the page and writes version.json; when they
    differ the bar offers a reload with ?v=<build>, which forces a fresh copy of the page. */
-const BUILD = "4a1c2e8a40";
+const BUILD = "803e2cf84e";
 const UPD = {
   shown: false, last: 0, latest: null,
   async check(force) {

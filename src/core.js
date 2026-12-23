@@ -1392,17 +1392,24 @@ function corrOf(a, b) { const n = Math.min(a.length, b.length); if (n < 3) retur
 /* Calendar-month returns. A month that holds only the window's starting close (e.g. a period starting Dec 31) has no
    returns in it and is not counted (it used to show up as a 13th month at 0%). */
 function monthlyOf(dates, val) { const o = []; let prev = val[0], cur = null, last = null, nObs = 0; dates.forEach((d, i) => { const m = d.slice(0, 7); if (cur && m !== cur) { if (nObs) o.push({ m: cur, r: last / prev - 1 }); prev = last; nObs = 0; } cur = m; last = val[i]; if (i > 0) nObs++; }); if (cur && nObs) o.push({ m: cur, r: last / prev - 1 }); return o; }
-/* ---- risk score (Research Terminal's own scale; not Nitrogen's Risk Number) ----
-   Score 1–99 = annualized volatility scaled linearly so 0% → 1 and 30% → 99 (a long-run S&P 500 at ~16% ≈ 53).
-   95% six-month range from the period's mean and volatility of daily returns, assuming normal returns:
-   mean×126 ± 1.96 × vol × √126 (log-free, simple). Actual best/worst six months from rolling 126-day windows. */
-function riskScore(bt) {
+/* ---- risk next to the S&P 500 (replaced the 1–99 score on Dec 22, 2026: its 30% ceiling was arbitrary, so all-stock models read 55–62) ----
+   rel  = the model's volatility ÷ SPY's volatility over the SAME days (1 = as bumpy as the S&P 500). Counts all movement.
+   beta = covariance ÷ SPY's variance = rel × correlation. Counts only the movement that lines up with the S&P 500.
+   95% six-month range: centered on what T-bills earned (rf ÷ 2), not on the period's own average return, so a strong stretch
+   doesn't make the range look safer: rf/2 ± 1.96 × daily σ × √126, assuming normal returns. Worst/best six months: rolling 126-day windows.
+   spx = { date: SPY total-return close }; a day counts only when SPY has both that date and the one before it. */
+function riskVsSpx(bt, spx, rf = 0) {
   const r = bt.r, n = r.length; if (n < 40) return null;
-  const mu = r.reduce((a, x) => a + x, 0) / n, sd = Math.sqrt(r.reduce((a, x) => a + (x - mu) ** 2, 0) / (n - 1)), vol = sd * Math.sqrt(252);
-  const score = Math.max(1, Math.min(99, Math.round(1 + vol / 0.30 * 98)));
-  const m6 = mu * 126, s6 = sd * Math.sqrt(126);
+  const sdOf = a => { const m = mean(a); return Math.sqrt(a.reduce((x, y) => x + (y - m) ** 2, 0) / (a.length - 1)); };
+  const sd = sdOf(r), vol = sd * Math.sqrt(252), mid = (rf || 0) / 2, half = 1.96 * sd * Math.sqrt(126);
   const roll = n >= 126 ? rollingRet(bt.val, 126) : [];
-  return { score, vol, lo: m6 - 1.96 * s6, hi: m6 + 1.96 * s6, mid: m6, worst6: roll.length ? Math.min(...roll) : null, best6: roll.length ? Math.max(...roll) : null, n6: roll.length };
+  const out = { vol, mid, lo: mid - half, hi: mid + half, worst6: roll.length ? Math.min(...roll) : null, best6: roll.length ? Math.max(...roll) : null, n6: roll.length, rel: null, beta: null, corr: null, volS: null, nS: 0 };
+  const A = [], S = []; if (spx && bt.dates) for (let i = 0; i < n; i++) { const p0 = spx[bt.dates[i]], p1 = spx[bt.dates[i + 1]]; if (p0 > 0 && p1 > 0) { A.push(r[i]); S.push(p1 / p0 - 1); } }
+  if (A.length >= 40) {
+    const ma = mean(A), ms = mean(S), sa = sdOf(A), ss = sdOf(S);
+    if (ss > 0) { const cov = A.reduce((x, a, i) => x + (a - ma) * (S[i] - ms), 0) / (A.length - 1); out.rel = sa / ss; out.beta = cov / (ss * ss); out.corr = sa > 0 ? cov / (sa * ss) : 0; out.volS = ss * Math.sqrt(252); out.nS = A.length; }
+  }
+  return out;
 }
 /* ordinary least squares with intercept: y (array), X (array of k columns, each an array). Returns alpha, betas,
    standard errors, t-stats and R². Solves the normal equations by Gauss-Jordan with partial pivoting. */
