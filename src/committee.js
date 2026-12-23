@@ -88,7 +88,7 @@ async function vCommittee(who) {
     <div class="row" style="margin:6px 0 10px;flex-wrap:wrap">${segHTML('aicTab', tabs, who)}</div>
     ${agree.length ? `<div class="card" style="margin-bottom:12px"><h2>Where they agree</h2><div class="row" style="flex-wrap:wrap;gap:8px">${agree.map(([s, v]) => `<span class="chip" style="cursor:default">${aicDots(v)} <b>${esc((AIC_SIGNALS[s] || {}).t || s)}</b></span>`).join('')}</div></div>` : ''}
     <div id="aicBody"></div>`;
-  wireSeg('aicTab', k => { history.replaceState(null, '', '#/committee' + (k === 'all' ? '' : '/' + k)); aicDraw(k, votes); });
+  wireSeg('aicTab', k => { history.replaceState(history.state, '', '#/committee' + (k === 'all' ? '' : '/' + k)); aicDraw(k, votes); });
   aicDraw(who, votes);
 }
 

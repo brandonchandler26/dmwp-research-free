@@ -433,3 +433,8 @@ body.rprint .report .rchart{height:380px!important}
 body.rprint .report .tkbar{display:none!important}
 
 .report .rbanner{background:#FFF6DB;color:#5B4A00;font-size:11px;letter-spacing:.04em;text-transform:uppercase;padding:5px 22px;border-bottom:1px solid #EAD9A0;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+
+/* ‹ Back, first thing in the header on every screen size; dimmed on the first page of a visit */
+header.top .iconbtn.backbtn,body.hdrL header.top .iconbtn.backbtn{order:-5;margin:0 -4px 0 -8px;flex:none}
+.backbtn:disabled{opacity:.3;cursor:default}
+.backbtn:disabled:hover{background:none}

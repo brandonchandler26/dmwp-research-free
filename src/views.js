@@ -27,7 +27,7 @@ async function vOpen(t) {
   t = (t || '').trim().toUpperCase(); if (!t) return nav('#/markets');
   let r = openRoute(t);
   if (!r) { main().innerHTML = `<p class="muted small">Opening ${esc(t)}…</p>`; const h = location.hash; await metaFill([t]).catch(() => 0); if (location.hash !== h) return; r = openRoute(t) || stockRoute(t); }
-  location.replace(location.pathname + location.search + r);
+  NAVBACK.replace(location.pathname + location.search + r);
 }
 const tkLink = t => `<a class="tk" href="${openHref(t)}">${esc(t)}</a>`;
 const pending = t => !OD.have(t);

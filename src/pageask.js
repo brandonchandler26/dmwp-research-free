@@ -572,7 +572,7 @@ async function vAskReport(arg) {
       <p class="tiny muted" style="margin:8px 0 0">On iPhone: Print → pinch out on the preview (or Share) → Save to Files. Tables split between pages with their headers repeated.</p></div></div>
     <div class="report" id="arDoc"></div>`;
   build();
-  $('#arBack').onclick = e => { e.preventDefault(); history.length > 1 ? history.back() : (location.hash = '#/markets'); };
+  $('#arBack').onclick = e => { e.preventDefault(); NAVBACK.cur > 0 ? NAVBACK.back() : nav('#/markets'); };
   $('#arTitle').oninput = debounce(() => { title = $('#arTitle').value.trim() || title; build(); }, 300);
   $('#arPrep').oninput = debounce(() => { prepared = $('#arPrep').value.trim(); rcfg.prepared = prepared; LS.set('dmwp:report', rcfg); build(); }, 300);
   $$('.arC').forEach(b => b.onclick = () => { cfg[b.dataset.k] = !cfg[b.dataset.k]; b.classList.toggle('on', cfg[b.dataset.k]); LS.set('dmwp:askrep', cfg); build(); });

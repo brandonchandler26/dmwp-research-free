@@ -110,7 +110,7 @@ async function vAssetEdit(code) {
     const old = '#' + a.code.toUpperCase(), ms = used();
     if (ms.length && !(await sure(`Rename #${a.code} to #${nc}? ${ms.length} model(s) will be updated.`))) { e.target.value = a.code; return; }
     ms.forEach(m => m.holdings.forEach(h => { if (String(h.t).toUpperCase() === old) h.t = '#' + nc; }));
-    a.code = nc; save(); location.replace(location.pathname + location.search + '#/assets/' + encodeURIComponent(nc));
+    a.code = nc; save(); NAVBACK.replace(location.pathname + location.search + '#/assets/' + encodeURIComponent(nc));
   };
   $('#caRow').onclick = () => { const last = a.pts[a.pts.length - 1]; a.pts.push([new Date().toISOString().slice(0, 10), last ? last[1] : 100000, '']); save(); redraw(); };
   const addRows = (text, replace) => { const { rows, bad } = assetParseRows(text); if (!rows.length) return toast('No dated values found' + (bad.length ? ' — check: ' + bad.slice(0, 2).join(' | ') : '')); if (replace) a.pts = []; const m = new Map(a.pts.map(p => [p[0], p])); rows.forEach(r => m.set(r[0], r)); a.pts = [...m.values()]; save(); redraw(); toast(`${rows.length} value${rows.length > 1 ? 's' : ''} added${bad.length ? ` · ${bad.length} line(s) skipped` : ''}`); };

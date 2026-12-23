@@ -18,7 +18,7 @@ async function vMechanics(tab) {
   main().innerHTML = `<h1>Market mechanics</h1>
     <p class="small muted" style="margin-top:-6px">Flows and positioning that move markets with no change in the investment case: volatility, dealer and fund hedging, trend followers, leveraged ETFs, options sentiment, breadth and calendar flows. Use it to pace cash in, not to change a thesis.</p>
     <div class="row" style="margin:6px 0 10px;flex-wrap:wrap">${segHTML('mxTab', MX_TABS, tab)}</div><div id="mxBody"><p class="muted small">Loading…</p></div>`;
-  wireSeg('mxTab', k => { LS.set('dmwp:mxtab', k); history.replaceState(null, '', '#/mechanics/' + k); mxDraw(k); });
+  wireSeg('mxTab', k => { LS.set('dmwp:mxtab', k); history.replaceState(history.state, '', '#/mechanics/' + k); mxDraw(k); });
   MX = await dataFile('data/market/mechanics.json');
   if (!$('#mxBody')) return;
   if (!MX) { $('#mxBody').innerHTML = '<div class="notice">Market mechanics data appears after the robot\'s first run (it runs every weekday evening after the close). Run "Market mechanics" from GitHub → Actions to get it now.</div>'; return; }

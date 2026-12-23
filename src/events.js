@@ -30,7 +30,7 @@ async function vEvents(tab) {
     if (k === 'tickers') B.innerHTML = `<div class="grid g2"><div class="card"><h2>Ticker changes</h2>${tbl(['Date', '*Old', '*New', '*Company'], (E.symbolChanges || []).slice(0, 80).map(r => tr([esc(r.d || ''), L(esc(r.old) + star(r)), L(tk(r.new)), L(esc(r.name || ''))])), 'None.')}</div>
       <div class="card"><h2>Delistings</h2>${tbl(['Date', '*Ticker', '*Company', '*Exchange'], (E.delisted || []).slice(0, 80).map(r => tr([esc(r.d || ''), L(esc(r.t) + star(r)), L(esc(r.name || '')), L(esc(r.ex || ''))])), 'None.')}</div></div>`;
   };
-  wireSeg('evTab', k => { history.replaceState(null, '', '#/events/' + k); draw(k); });
+  wireSeg('evTab', k => { history.replaceState(history.state, '', '#/events/' + k); draw(k); });
   draw(tab);
 }
 

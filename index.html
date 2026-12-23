@@ -450,10 +450,16 @@ body.rprint .report .tkbar{display:none!important}
 
 .report .rbanner{background:#FFF6DB;color:#5B4A00;font-size:11px;letter-spacing:.04em;text-transform:uppercase;padding:5px 22px;border-bottom:1px solid #EAD9A0;-webkit-print-color-adjust:exact;print-color-adjust:exact}
 
+/* ‹ Back, first thing in the header on every screen size; dimmed on the first page of a visit */
+header.top .iconbtn.backbtn,body.hdrL header.top .iconbtn.backbtn{order:-5;margin:0 -4px 0 -8px;flex:none}
+.backbtn:disabled{opacity:.3;cursor:default}
+.backbtn:disabled:hover{background:none}
+
 </style>
 </head>
 <body>
 <header class="top">
+  <button class="iconbtn backbtn" id="backBtn" type="button" disabled aria-label="Back" title="Back"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
   <a class="brand" href="#/markets" style="text-decoration:none;color:#fff"><b class="bfull">Research Terminal</b><b class="bshort">Research</b></a>
   <span class="modebadge" id="modeBadge">…</span>
   <button class="iconbtn sbtn" id="sBtn" type="button" aria-label="Search" title="Search"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21"/></svg></button>
@@ -3284,7 +3290,7 @@ async function vOpen(t) {
   t = (t || '').trim().toUpperCase(); if (!t) return nav('#/markets');
   let r = openRoute(t);
   if (!r) { main().innerHTML = `<p class="muted small">Opening ${esc(t)}…</p>`; const h = location.hash; await metaFill([t]).catch(() => 0); if (location.hash !== h) return; r = openRoute(t) || stockRoute(t); }
-  location.replace(location.pathname + location.search + r);
+  NAVBACK.replace(location.pathname + location.search + r);
 }
 const tkLink = t => `<a class="tk" href="${openHref(t)}">${esc(t)}</a>`;
 const pending = t => !OD.have(t);
@@ -7276,7 +7282,7 @@ async function vAssetEdit(code) {
     const old = '#' + a.code.toUpperCase(), ms = used();
     if (ms.length && !(await sure(`Rename #${a.code} to #${nc}? ${ms.length} model(s) will be updated.`))) { e.target.value = a.code; return; }
     ms.forEach(m => m.holdings.forEach(h => { if (String(h.t).toUpperCase() === old) h.t = '#' + nc; }));
-    a.code = nc; save(); location.replace(location.pathname + location.search + '#/assets/' + encodeURIComponent(nc));
+    a.code = nc; save(); NAVBACK.replace(location.pathname + location.search + '#/assets/' + encodeURIComponent(nc));
   };
   $('#caRow').onclick = () => { const last = a.pts[a.pts.length - 1]; a.pts.push([new Date().toISOString().slice(0, 10), last ? last[1] : 100000, '']); save(); redraw(); };
   const addRows = (text, replace) => { const { rows, bad } = assetParseRows(text); if (!rows.length) return toast('No dated values found' + (bad.length ? ' — check: ' + bad.slice(0, 2).join(' | ') : '')); if (replace) a.pts = []; const m = new Map(a.pts.map(p => [p[0], p])); rows.forEach(r => m.set(r[0], r)); a.pts = [...m.values()]; save(); redraw(); toast(`${rows.length} value${rows.length > 1 ? 's' : ''} added${bad.length ? ` · ${bad.length} line(s) skipped` : ''}`); };
@@ -10208,7 +10214,7 @@ async function vMechanics(tab) {
   main().innerHTML = `<h1>Market mechanics</h1>
     <p class="small muted" style="margin-top:-6px">Flows and positioning that move markets with no change in the investment case: volatility, dealer and fund hedging, trend followers, leveraged ETFs, options sentiment, breadth and calendar flows. Use it to pace cash in, not to change a thesis.</p>
     <div class="row" style="margin:6px 0 10px;flex-wrap:wrap">${segHTML('mxTab', MX_TABS, tab)}</div><div id="mxBody"><p class="muted small">Loading…</p></div>`;
-  wireSeg('mxTab', k => { LS.set('dmwp:mxtab', k); history.replaceState(null, '', '#/mechanics/' + k); mxDraw(k); });
+  wireSeg('mxTab', k => { LS.set('dmwp:mxtab', k); history.replaceState(history.state, '', '#/mechanics/' + k); mxDraw(k); });
   MX = await dataFile('data/market/mechanics.json');
   if (!$('#mxBody')) return;
   if (!MX) { $('#mxBody').innerHTML = '<div class="notice">Market mechanics data appears after the robot\'s first run (it runs every weekday evening after the close). Run "Market mechanics" from GitHub → Actions to get it now.</div>'; return; }
@@ -10564,7 +10570,7 @@ async function vCommittee(who) {
     <div class="row" style="margin:6px 0 10px;flex-wrap:wrap">${segHTML('aicTab', tabs, who)}</div>
     ${agree.length ? `<div class="card" style="margin-bottom:12px"><h2>Where they agree</h2><div class="row" style="flex-wrap:wrap;gap:8px">${agree.map(([s, v]) => `<span class="chip" style="cursor:default">${aicDots(v)} <b>${esc((AIC_SIGNALS[s] || {}).t || s)}</b></span>`).join('')}</div></div>` : ''}
     <div id="aicBody"></div>`;
-  wireSeg('aicTab', k => { history.replaceState(null, '', '#/committee' + (k === 'all' ? '' : '/' + k)); aicDraw(k, votes); });
+  wireSeg('aicTab', k => { history.replaceState(history.state, '', '#/committee' + (k === 'all' ? '' : '/' + k)); aicDraw(k, votes); });
   aicDraw(who, votes);
 }
 
@@ -10820,7 +10826,7 @@ async function vEvents(tab) {
     if (k === 'tickers') B.innerHTML = `<div class="grid g2"><div class="card"><h2>Ticker changes</h2>${tbl(['Date', '*Old', '*New', '*Company'], (E.symbolChanges || []).slice(0, 80).map(r => tr([esc(r.d || ''), L(esc(r.old) + star(r)), L(tk(r.new)), L(esc(r.name || ''))])), 'None.')}</div>
       <div class="card"><h2>Delistings</h2>${tbl(['Date', '*Ticker', '*Company', '*Exchange'], (E.delisted || []).slice(0, 80).map(r => tr([esc(r.d || ''), L(esc(r.t) + star(r)), L(esc(r.name || '')), L(esc(r.ex || ''))])), 'None.')}</div></div>`;
   };
-  wireSeg('evTab', k => { history.replaceState(null, '', '#/events/' + k); draw(k); });
+  wireSeg('evTab', k => { history.replaceState(history.state, '', '#/events/' + k); draw(k); });
   draw(tab);
 }
 
@@ -12504,7 +12510,7 @@ async function vAskReport(arg) {
       <p class="tiny muted" style="margin:8px 0 0">On iPhone: Print → pinch out on the preview (or Share) → Save to Files. Tables split between pages with their headers repeated.</p></div></div>
     <div class="report" id="arDoc"></div>`;
   build();
-  $('#arBack').onclick = e => { e.preventDefault(); history.length > 1 ? history.back() : (location.hash = '#/markets'); };
+  $('#arBack').onclick = e => { e.preventDefault(); NAVBACK.cur > 0 ? NAVBACK.back() : nav('#/markets'); };
   $('#arTitle').oninput = debounce(() => { title = $('#arTitle').value.trim() || title; build(); }, 300);
   $('#arPrep').oninput = debounce(() => { prepared = $('#arPrep').value.trim(); rcfg.prepared = prepared; LS.set('dmwp:report', rcfg); build(); }, 300);
   $$('.arC').forEach(b => b.onclick = () => { cfg[b.dataset.k] = !cfg[b.dataset.k]; b.classList.toggle('on', cfg[b.dataset.k]); LS.set('dmwp:askrep', cfg); build(); });
@@ -13527,6 +13533,61 @@ const NAVPIN = {
 };
 if (typeof document !== 'undefined' && document.querySelector) NAVPIN.init();
 
+/* ‹ Back (header): the previous page, at the spot you had scrolled to. Uses the browser's own history, so swipe-back, Alt+← and
+   this button agree. Each history entry carries its position (state.bn); 0 = the first page of this visit, nothing to go back to.
+   Code that swaps the address without a new step must keep the entry's state: history.replaceState(history.state, …), or call
+   NAVBACK.replace(url) in place of location.replace(url). */
+const NAVBACK = {
+  cur: 0, moving: false, pages: {}, y: {}, swap: false, tok: 0,
+  name(h) {
+    const [v, a, b] = String(h || '').replace(/^#\/?/, '').split('/'), dec = s => { try { return decodeURIComponent(s); } catch (e) { return s; } };
+    if (/^(chart|company|funds)$/.test(v) && a && a !== 'compare') return dec(a) + (v === 'chart' ? ' chart' : '');
+    if (v === 'models' && a) { const m = (typeof WS !== 'undefined' && WS.models || []).find(m => m.id === dec(b || a) || m.id === dec(a)); if (m) return m.name; }
+    const l = document.querySelector(`nav.side a[data-v="${/^[a-z]+$/.test(v) ? v : 'markets'}"]`);
+    return l ? [...l.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent).join('').trim() : 'the previous page';
+  },
+  put(n) { try { history.replaceState({ ...(history.state || {}), bn: n }, '', location.href); } catch (e) { } },
+  /* on every address change, before the page is drawn; returns the scroll position to restore, or null for a new page */
+  step() {
+    const N = NAVBACK, s = history.state, known = s && Number.isInteger(s.bn); let y = null;
+    if (N.swap) { N.swap = false; N.put(N.cur); }
+    else if (known) { N.cur = s.bn; y = N.y[N.cur] ?? null; }
+    else { N.cur++; N.put(N.cur); }
+    N.pages[N.cur] = location.hash; N.tok++;
+    N.draw(); return y;
+  },
+  draw() {
+    const b = document.getElementById('backBtn'); if (!b) return;
+    b.disabled = NAVBACK.cur <= 0;
+    const p = NAVBACK.pages[NAVBACK.cur - 1], t = b.disabled ? 'Nothing to go back to yet' : p === undefined ? 'Back' : 'Back to ' + NAVBACK.name(p);
+    b.title = t; b.setAttribute('aria-label', t);
+  },
+  back() { if (NAVBACK.cur > 0) history.back(); },
+  replace(url) { const h = location.hash; NAVBACK.swap = true; location.replace(url); if (location.hash === h) NAVBACK.swap = false; },
+  /* pages fill in as data arrives: keep trying until the page is tall enough, and stop the moment you touch it */
+  restore(y) {
+    if (!y) return;
+    const tok = NAVBACK.tok, end = Date.now() + 5000, evs = ['touchstart', 'wheel', 'keydown', 'mousedown']; let stop = false;
+    const off = () => { stop = true; evs.forEach(e => removeEventListener(e, off)); };
+    evs.forEach(e => addEventListener(e, off, { passive: true }));
+    const go = () => {
+      if (stop || tok !== NAVBACK.tok) return off();
+      if (document.documentElement.scrollHeight - window.innerHeight >= y - 2) { window.scrollTo(0, y); if (Math.abs(window.scrollY - y) < 3 && Date.now() > end - 4400) return off(); }
+      if (Date.now() > end) { window.scrollTo(0, y); return off(); }
+      setTimeout(go, 100);
+    };
+    go();
+  },
+  init() {
+    const N = NAVBACK, s = history.state; try { history.scrollRestoration = 'manual'; } catch (e) { }
+    N.cur = s && Number.isInteger(s.bn) ? s.bn : 0; N.put(N.cur); N.pages[N.cur] = location.hash || '#/markets';
+    addEventListener('scroll', () => { if (!N.moving) N.y[N.cur] = window.scrollY; }, { passive: true });
+    const b = document.getElementById('backBtn'); if (b) b.onclick = N.back;
+    addEventListener('hashchange', async () => { N.moving = true; const y = N.step(), tok = N.tok; setTimeout(() => { if (tok === N.tok) N.moving = false; }, 150); N.restore(y); await route(); if (tok === N.tok) N.draw(); });
+    N.draw();
+  },
+};
+
 /* ===== Research Terminal — boot + router ===== */
 const VIEWS = { open: vOpen, dod: vDOD, overnight: vOvernight, report: vReport, bonds: vBonds, markets: vMarkets, watch: vWatch, chart: vChart, models: vModels, funds: vFunds, changes: vChanges, settings: vSettings, alerts: vAlerts, history: vHistory, assets: vAssets, company: vCompany, pulse: vPulse, economy: vEconomy, calendar: vCalendar, screener: vScreener, smart: vSmart, mechanics: vMechanics, committee: vCommittee, events: vEvents, jeeves: vJeeves, methodology: vMethodology, setup: vSetup, more: vMore };
 /* free edition: pages that have no free data source yet stay out of the menus (they return if this browser has an FMP key) */
@@ -13541,7 +13602,7 @@ async function route() {
   editionNav();
   const parts = location.hash.replace(/^#\/?/, '').split('/');
   const blocked = EDITION === 'free' && !FMPX.on() && FREE_HIDE.includes(parts[0]);
-  if (blocked && parts[0] === 'company' && parts[1]) return location.replace(location.pathname + location.search + '#/chart/' + parts[1]);   // old links and Research buttons: open the chart, not Markets
+  if (blocked && parts[0] === 'company' && parts[1]) return NAVBACK.replace(location.pathname + location.search + '#/chart/' + parts[1]);   // old links and Research buttons: open the chart, not Markets
   const view = VIEWS[parts[0]] && !blocked ? parts[0] : 'markets';
   $$('nav a[data-v]').forEach(a => a.classList.toggle('on', a.dataset.v === (view === 'report' ? 'models' : view === 'pulse' ? 'markets' : view)));
   QW.clear();
@@ -13645,7 +13706,7 @@ function setupSearch() {
    A home-screen (Add to Home Screen) copy of the site keeps its own cached page and has no pull-to-refresh, so after a
    deploy it can keep showing the old version. build.py stamps BUILD into the page and writes version.json; when they
    differ the bar offers a reload with ?v=<build>, which forces a fresh copy of the page. */
-const BUILD = "6616c9915e";
+const BUILD = "7bf117d918";
 const UPD = {
   shown: false, last: 0, latest: null,
   async check(force) {
@@ -13669,7 +13730,7 @@ const UPD = {
   },
 };
 // after an update, drop the ?v= from the address so bookmarks stay clean
-if (/[?&]v=/.test(location.search)) try { history.replaceState(null, '', location.pathname + location.hash); } catch (e) { }
+if (/[?&]v=/.test(location.search)) try { history.replaceState(history.state, '', location.pathname + location.hash); } catch (e) { }
 
 (async function boot() {
   applyTheme();
@@ -13691,7 +13752,7 @@ if (/[?&]v=/.test(location.search)) try { history.replaceState(null, '', locatio
     const live = p => /Hyperliquid/.test(p) || (FMPX.on() && /Intraday quotes|Futures board|Market pulse/.test(p));
     const probs = h && !h.ok ? (h.problems || []).filter(p => !live(p)) : [];
     if (probs.length) { b.textContent = 'Check data'; b.classList.remove('live'); b.classList.add('warn'); b.style.cursor = 'pointer'; b.title = probs.join('\n'); b.onclick = () => nav('#/settings'); } }
-  window.addEventListener('hashchange', route);
+  NAVBACK.init();   // draws the page on every address change
   { const fb = $('#freshBtn'); if (fb) fb.onclick = freshData; }
   TK.start();
   route();
