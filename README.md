@@ -28,8 +28,9 @@ Printed guide: [SETUP.md](SETUP.md).
 | Futures positioning | CFTC Commitments of Traders (public) |
 | Put/call ratios | Cboe daily market statistics |
 | Bonds & CDs by CUSIP | TreasuryDirect, OpenFIGI |
+| Options flow, dealer gamma (optional) | Tradytics (your free key, entered on the Start here screen) |
 
-Optional, entered in the app's Settings: Tradytics (free plan: options flow and dealer gamma), an AI key for *Ask about
+Optional, entered in the app's Settings: an AI key for *Ask about
 this page* and Ask Jeeves (OpenRouter has free models), and two paid feeds: FMP (full fund holdings, company research,
 screeners, calendars, 13F/insiders/Congress, filings) and Massive (options).
 

@@ -56,6 +56,8 @@ async function vSetup() {
     ok(D.mode === 'live', D.mode === 'live' ? 'This page is reading your data' : 'This page is still in demo mode — reload after the first robot run');
   }
   ok(!!WS.settings.finnhub, WS.settings.finnhub ? 'Live quotes on in this browser' : 'Live quotes off in this browser (step 7)');
+  if (TY.key()) ok(true, 'Tradytics key saved in this browser — <a href="#/mechanics/flow">options flow</a> and <a href="#/mechanics/gex">dealer gamma</a> are on');
+  else out.push('<div><span class="muted">○</span> Optional: add a free Tradytics key for options flow and dealer gamma (<b>Change keys</b> above)</div>');
   st.innerHTML = out.join('');
 }
 
@@ -134,7 +136,8 @@ function freeGate(mode) {
     ${sec(1, 'Create your free accounts', `${acct('GitHub', 'Holds your private copy of the app and the robot that collects your data.', btn('https://github.com/signup', 'Create account'))}
       ${acct('Tiingo', 'Daily prices and total returns for stocks, ETFs and mutual funds. After signing up, open "API → Token" and copy the token.', btn('https://www.tiingo.com/', 'Create account') + btn('https://www.tiingo.com/account/api/token', 'Copy my key'))}
       ${acct('Finnhub', 'Real-time quotes, ticker search and the earnings calendar. Your key is on the dashboard after signing up.', btn('https://finnhub.io/register', 'Create account') + btn('https://finnhub.io/dashboard', 'Copy my key'))}
-      <p class="tiny muted" style="margin-top:8px">All three are free. Economy, yields, futures positioning and put/call data come from public sources and need no key.</p>`)}
+      ${acct('Tradytics <span class="tiny muted">optional</span>', 'Options flow (sweeps, bought vs. sold, opening orders) and dealer gamma. After signing up, create an API key and give it the <b>options</b> scope. The free plan covers 50 requests a day with the previous session\'s data.', btn('https://tradytics.com/', 'Create account') + btn('https://tradytics.com/developer/keys', 'Copy my key'))}
+      <p class="tiny muted" style="margin-top:8px">All of these have free plans. Tradytics can be added later. Economy, yields, futures positioning and put/call data come from public sources and need no key.</p>`)}
     ${sec(2, 'Make your private copy', `<p class="small">Signed in to GitHub, tap the button. Name it <code>${GATE_REPO_DEFAULT}</code>, choose <b>Private</b>, then <b>Create repository</b>.</p>${btn(`https://github.com/${FREE_TEMPLATE}/generate`, 'Create my copy')}`)}
     ${sec(3, 'Create an access token for this app', `<p class="small">${btn('https://github.com/settings/personal-access-tokens/new', 'Create token')} then set:</p>
       <ul class="small" style="margin:6px 0"><li>Token name: <i>Research Terminal</i> · Expiration: <b>1 year</b></li><li>Repository access: <b>Only select repositories</b> → your <code>${GATE_REPO_DEFAULT}</code> copy</li>
@@ -144,10 +147,11 @@ function freeGate(mode) {
       <label class="small" style="display:block;margin-top:8px">GitHub token (step 3)<input class="in" id="gtTok" type="password" value="${esc(g.token || '')}" placeholder="github_pat_…" autocapitalize="off" autocorrect="off" spellcheck="false" style="width:100%"></label>
       <div id="gtTiW"><label class="small" style="display:block;margin-top:8px">Tiingo token<input class="in" id="gtTi" type="password" placeholder="from tiingo.com → API → Token" autocapitalize="off" autocorrect="off" spellcheck="false" style="width:100%"></label></div>
       <label class="small" style="display:block;margin-top:8px">Finnhub key<input class="in" id="gtFh" type="password" value="${esc(WS.settings.finnhub || '')}" placeholder="from finnhub.io dashboard" autocapitalize="off" autocorrect="off" spellcheck="false" style="width:100%"></label>
+      <label class="small" style="display:block;margin-top:8px">Tradytics key <span class="muted">(optional — options flow and dealer gamma)</span><input class="in" id="gtTy" type="password" value="${esc(WS.settings.tradytics || '')}" placeholder="tdy_… from tradytics.com → Developer → API keys" autocapitalize="off" autocorrect="off" spellcheck="false" style="width:100%"></label>
       <label class="small" style="display:flex;gap:6px;align-items:center;margin-top:10px"><input type="checkbox" id="gtOther"> I already finished setup on another device (no need to re-enter Tiingo)</label>
       <div class="row" style="margin-top:12px"><button class="btn pri" id="gtGo" disabled>Save keys &amp; start</button></div>
       <div id="gtMsg" class="small" style="margin-top:10px"></div>
-      <p class="tiny muted">Your GitHub token and Finnhub key are stored only in this browser. Your Tiingo and Finnhub keys are encrypted in this browser and saved as secrets in <b>your</b> private copy, where only your robot can use them. Free data plans are for your own personal use — don't share your keys.</p>`)}
+      <p class="tiny muted">Your GitHub token, Finnhub key and Tradytics key are stored in this browser. Your Tiingo and Finnhub keys are also encrypted here and saved as secrets in <b>your</b> private copy, where only your robot can use them. The Tradytics key is never saved to GitHub, so enter it on each device. Free data plans are for your own personal use — don't share your keys.</p>`)}
   </div>`;
   const val = () => { const other = $('#gtOther').checked; $('#gtTiW').style.display = other ? 'none' : '';
     const okv = ['#gtOwner', '#gtRepo', '#gtTok', '#gtFh', ...(other ? [] : ['#gtTi'])].every(id => $(id).value.trim().length >= (id === '#gtTok' ? 20 : 2));
@@ -158,7 +162,7 @@ function freeGate(mode) {
     $('#gtGo').disabled = true;
     const other = $('#gtOther').checked;
     WS.settings.gh = Object.assign(WS.settings.gh || {}, { owner: $('#gtOwner').value.trim().replace(/^@/, '').toLowerCase(), repo: $('#gtRepo').value.trim().toLowerCase(), token: $('#gtTok').value.trim(), branch: 'main', auto: true });
-    const fh = $('#gtFh').value.trim(), ti = $('#gtTi').value.trim();
+    const fh = $('#gtFh').value.trim(), ti = $('#gtTi').value.trim(), ty = $('#gtTy').value.trim();
     try {
       const rp = await ghApi('');
       if (!rp.ok) throw new Error(rp.status === 404 || rp.status === 401 ? `can't find <b>${esc(WS.settings.gh.owner)}/${esc(WS.settings.gh.repo)}</b> with this token — check the username, repo name, and that the token was given access to this repo (step 3)` : `GitHub answered ${rp.status}`);
@@ -168,6 +172,14 @@ function freeGate(mode) {
       const q = await fetch(`https://finnhub.io/api/v1/quote?symbol=SPY&token=${encodeURIComponent(fh)}`).then(r => r.ok ? r.json() : null).catch(() => null);
       if (!q || !isNum(q.c) || !q.c) throw new Error('Finnhub didn\'t accept that key — copy it again from your Finnhub dashboard');
       say(true, 'Finnhub key works');
+      const tyWas = WS.settings.tradytics || ''; WS.settings.tradytics = ty;
+      if (ty) {   // optional: a refused key stops here so it can be fixed or cleared; a used-up quota or a network problem doesn't
+        try { await TY.get('/options/exposure', { symbol: 'SPY', greek: 'gamma', by: 'strike', limit: 1 }, 0); say(true, 'Tradytics key works — options flow and dealer gamma are on'); }
+        catch (e) {
+          if (String(e.message).startsWith('AUTH:')) { WS.settings.tradytics = tyWas; throw new Error('Tradytics didn\'t accept that key — copy it again and check it has the <b>options</b> scope, or clear the box to go on without it'); }
+          say(null, 'Tradytics key saved, but it couldn\'t be tested right now. You can test it later in Settings.');
+        }
+      }
       if (!other) {
         await ghSecret('TIINGO_API_KEY', ti); say(true, 'Tiingo key saved (encrypted) in your copy');
         await ghSecret('FINNHUB_API_KEY', fh); say(true, 'Finnhub key saved (encrypted) in your copy');

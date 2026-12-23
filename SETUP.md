@@ -12,8 +12,10 @@ guide in print. The app shows no data at all until your own keys are in.
 | **GitHub** | Your private copy of the app and the robot that collects your data | https://github.com/signup | — |
 | **Tiingo** | Daily prices and total returns for stocks, ETFs and mutual funds | https://www.tiingo.com | https://www.tiingo.com/account/api/token |
 | **Finnhub** | Real-time quotes, ticker search, earnings calendar | https://finnhub.io/register | https://finnhub.io/dashboard |
+| **Tradytics** (optional) | Options flow (sweeps, bought vs. sold, opening orders) and dealer gamma | https://tradytics.com | https://tradytics.com/developer/keys |
 
-All free. Economy, yields, futures positioning and put/call data come from public sources and need no key.
+All have free plans. When you create the Tradytics key, give it the **options** scope; its free plan covers 50 requests a day
+with the previous session's data. You can add it later. Economy, yields, futures positioning and put/call data come from public sources and need no key.
 
 ## 2. Make your private copy
 
@@ -32,9 +34,9 @@ Open https://github.com/settings/personal-access-tokens/new and set:
 ## 4. Paste your keys into the app
 
 Open the app link. On **Start here → step 4** enter your GitHub username, the repo name, the token, your Tiingo
-token and your Finnhub key, then tap **Save keys & start**. The app:
+token, your Finnhub key and (optional) your Tradytics key, then tap **Save keys & start**. The app:
 
-1. checks your copy exists and is private, and that your Finnhub key works;
+1. checks your copy exists and is private, and that your Finnhub and Tradytics keys work;
 2. encrypts your Tiingo and Finnhub keys in your browser and saves them as secrets in **your** copy;
 3. starts your robot, and shows its progress until your first data is in (about 10–20 minutes).
 
@@ -43,7 +45,7 @@ The app opens automatically when your data is ready.
 ## Your phone and your other computer
 
 Open the app link on the other device and tap **Start here** → fill in step 4 again, ticking **"I already finished
-setup on another device"** (no Tiingo key needed). Your models and watchlists sync through your copy.
+setup on another device"** (no Tiingo key needed). Enter the Tradytics key on each device; it is never saved to GitHub. Your models and watchlists sync through your copy.
 
 ## Updating your robot
 
@@ -64,6 +66,7 @@ in earlier copies.
 | "your copy is public" | In your repo: Settings → General → Danger zone → Change visibility → Private. |
 | "couldn't start your robot" | Open your repo's Actions tab, enable workflows if GitHub asks, then tap Save again. The token needs Actions: Read and write. |
 | "Finnhub didn't accept that key" | Copy the key again from your Finnhub dashboard. |
+| "Tradytics didn't accept that key" | Copy it again and check it has the **options** scope, or clear the box and add it later. |
 | The daily run fails | Usually a mistyped Tiingo token. Menu → Setup & keys → Change keys, re-enter, save. |
 | "your token can't save the update" | The token needs Workflows and Contents: Read and write (see Updating your robot). |
 | Some prices missing | Tiingo's free plan covers 500 different tickers a month; the robot uses Yahoo for the rest. |
