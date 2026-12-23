@@ -889,36 +889,45 @@ async function holdingsMatrix(m, out) {
 }
 
 async function vCompare() {
-  const sel = LS.get('dmwp:cmpSel', WS.models.slice(0, 3).map(m => m.id));
+  const my = vCompare.seq = (vCompare.seq || 0) + 1;   // a slower, older calculation must never paint over a newer selection
+  const models = CMPSEL.models(), sel = models.map(m => m.id), pool = CMPSEL.usable();
   const per = LS.get('dmwp:mper', '1Y');
+  const pick = modelsSorted().filter(m => pool.includes(m));
   main().innerHTML = `<div class="row between"><h1>Compare models</h1><div class="row"><a class="btn pri sm" id="cRep" href="#/report/compare" title="Side-by-side report of the selected models: stats, holdings differences, exposures, risk">📄 Click Report</a><a class="btn sm" href="#/models">← Models</a></div></div>
-  <div class="card"><div class="row" style="margin-bottom:8px">${modelsSorted().map(m => `<span class="chip ${sel.includes(m.id) ? 'on' : ''}" data-id="${m.id}">${esc(m.name)}</span>`).join('')}</div>
-  <div class="seg" id="cPer">${PERIODS.map(([l]) => `<button class="${l === per ? 'on' : ''}">${l}</button>`).join('')}</div></div>
+  <div class="card" id="cPick"><h3 style="margin:0 0 2px">1. ${CTL_TAG} the current model</h3><p class="small muted" style="margin:0 0 6px">What you have now. Every change is measured from this model.</p>
+  <div class="row" style="gap:8px"><select class="in" id="cCtl" aria-label="Control: the current model" style="flex:1 1 200px;min-width:0;max-width:460px;font-weight:600">${pick.map(m => `<option value="${m.id}" ${m.id === sel[0] ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select><button class="btn sm" id="cSwap" ${models.length > 1 ? '' : 'disabled'} title="Make the first compared model the control">⇄ Swap</button></div>
+  <h3 style="margin:14px 0 2px">2. Compare it with</h3><p class="small muted" style="margin:0 0 6px">The new or proposed models. Tap as many as you want; they show in the order you tap them.</p>
+  <div class="row">${pick.filter(m => m.id !== sel[0]).map(m => `<span class="chip ${sel.includes(m.id) ? 'on' : ''}" data-id="${m.id}">${sel.includes(m.id) ? '✓ ' : ''}${esc(m.name)}</span>`).join('')}</div>
+  ${models.length > 1 ? `<p class="notice" id="cSay" style="margin:12px 0 0">Showing the move from <b>${esc(models[0].name)}</b> (control) to ${models.slice(1).map(m => `<b>${esc(m.name)}</b>`).join(', ')}. Buys are what ${models.length > 2 ? 'each compared model' : 'the compared model'} holds more of than the control; sells are what it holds less of.</p>` : ''}
+  <div class="seg" id="cPer" style="margin-top:12px">${PERIODS.map(([l]) => `<button class="${l === per ? 'on' : ''}">${l}</button>`).join('')}</div></div>
   <div class="card chartcard"><div id="cLeg"></div><div id="cChart" style="height:360px"></div></div><div class="card"><div class="tbl-wrap" id="cTbl"></div></div><div id="cLive"></div>`;
-  $$('.chip[data-id]').forEach(c => c.onclick = () => { const s = new Set(sel); s.has(c.dataset.id) ? s.delete(c.dataset.id) : s.add(c.dataset.id); LS.set('dmwp:cmpSel', [...s]); vCompare(); });
+  if ($('#cCtl')) $('#cCtl').onchange = e => { CMPSEL.control(e.target.value); vCompare(); };
+  $('#cSwap').onclick = () => { CMPSEL.swap(); vCompare(); };
+  $$('#cPick .chip[data-id]').forEach(c => c.onclick = () => { CMPSEL.toggle(c.dataset.id); vCompare(); });
   $$('#cPer button').forEach(b => b.onclick = () => { LS.set('dmwp:mper', b.textContent); vCompare(); });
-  const models = WS.models.filter(m => sel.includes(m.id) && m.holdings.length);
-  $('#cRep').onclick = e => { if (models.length < 2) { e.preventDefault(); toast('Select at least two models to build a comparison report'); } };
+  $('#cRep').onclick = e => { if (models.length < 2) { e.preventDefault(); toast('Pick at least one model to compare with the control'); } };
   if (!models.length) { cmpLive($('#cLive'), []); return; }
   // common window: run all tickers together so every model starts on the same day
   // the same engine as the model page, the what-if table and the comparison report: one continuous run per model with
   // its own schedule, rebalancing and advisory fee, cut to the period (Dec 2026: this chart ran gross of fees from the
   // window start, so a 100/0 model YTD read 11.06% here and 9.95% everywhere else)
   const RM = await runModels(models, perVal(per));
+  if (my !== vCompare.seq || !$('#cTbl')) return;
   if (RM.error) { $('#cTbl').innerHTML = `<p class="muted">${esc(RM.error)}</p>`; return; }
   const al = RM.al, i0 = RM.i0;
-  const res = RM.runs.map(x => ({ m: x.m, bt: x.bt, s: x.sp }));
-  const colors = ['#00205B', '#D4AF37', '#2E8B8B', '#B5562B', '#7A5AA6', '#5C8A2E'];
+  const res = RM.runs.map(x => ({ m: x.m, bt: x.bt, s: x.sp })), c0 = res[0].s;
   const cch = new Chart($('#cChart'));
   const drawC = () => {
-    const items = res.map((r, k) => ({ key: 'm:' + r.m.id, label: r.m.name, color: mColor('m:' + r.m.id, MC_PAL[k % MC_PAL.length]) }));
+    const items = res.map((r, k) => ({ key: 'm:' + r.m.id, label: r.m.name + (k ? '' : ' (control)'), color: mColor('m:' + r.m.id, MC_PAL[k % MC_PAL.length]) }));
     $('#cLeg').innerHTML = legendChips(items); wireLegend($('#cLeg'), drawC);
-    cch.set({ log: true, bg: '#FFFFFF', x: res[0].bt.dates, series: res.map((r, k) => ({ name: r.m.name, y: r.bt.val.map(v => v * 10000), type: 'line', color: items[k].color })), yfmt: usdK });
+    cch.set({ log: true, bg: '#FFFFFF', x: res[0].bt.dates, series: res.map((r, k) => ({ name: items[k].label, y: r.bt.val.map(v => v * 10000), type: 'line', color: items[k].color })), yfmt: usdK });
   };
   drawC();
-  $('#cTbl').innerHTML = `<table class="t"><tr><th class="l">Model</th><th>Total</th><th>Annualized</th><th>Volatility</th><th>Sharpe</th><th>Max DD</th></tr>${res.map(r => `<tr><td class="txt">${esc(r.m.name)}</td><td class="${cls(r.s.R)}">${fmt.pct(r.s.R)}</td><td>${isNum(r.s.ann) ? fmt.pct(r.s.ann) : '<span class="muted">n/a (under 1 yr)</span>'}</td><td>${fmt.pct(r.s.vol, 2, false)}</td><td>${fmt.x(r.s.sharpe)}</td><td class="down">${fmt.pct(r.s.mdd)}</td></tr>`).join('')}</table>
-  <p class="tiny muted">All models start ${esc(al.dates[i0])}${al.limiter && i0 === 0 ? ` (limited by ${esc(al.limiter)})` : ''}. Hypothetical back-test, after each model's advisory fee.</p>`;
-  cmpLive($('#cLive'), sel.map(id => models.find(m => m.id === id)).filter(Boolean));
+  const dC = (a, b, dir, pct = true) => isNum(a) && isNum(b) ? `<td class="${cls((a - b) * dir)}">${fmt.pp((a - b) * (pct ? 100 : 1), 2)}${pct ? ' pp' : ''}</td>` : '<td>—</td>';
+  $('#cTbl').innerHTML = `<table class="t"><tr><th class="l">Model</th><th>Total</th><th>Annualized</th><th>Volatility</th><th>Sharpe</th><th>Max DD</th></tr>${res.map((r, k) => `<tr><td class="txt">${esc(r.m.name)}${k ? '' : ' ' + CTL_TAG}</td><td class="${cls(r.s.R)}">${fmt.pct(r.s.R)}</td><td>${isNum(r.s.ann) ? fmt.pct(r.s.ann) : '<span class="muted">n/a (under 1 yr)</span>'}</td><td>${fmt.pct(r.s.vol, 2, false)}</td><td>${fmt.x(r.s.sharpe)}</td><td class="down">${fmt.pct(r.s.mdd)}</td></tr>`).join('')}
+  ${res.slice(1).map(r => `<tr class="tot"><td class="txt">${res.length > 2 ? esc(r.m.name) + ': change' : 'Change'} vs control</td>${dC(r.s.R, c0.R, 1)}${dC(r.s.ann, c0.ann, 1)}${dC(r.s.vol, c0.vol, -1)}${dC(r.s.sharpe, c0.sharpe, 1, false)}${dC(r.s.mdd, c0.mdd, 1)}</tr>`).join('')}</table>
+  <p class="tiny muted">All models start ${esc(al.dates[i0])}${al.limiter && i0 === 0 ? ` (limited by ${esc(al.limiter)})` : ''}. Hypothetical back-test, after each model's advisory fee. Changes are the compared model minus the control; green is better, red is worse.</p>`;
+  cmpLive($('#cLive'), models);
 }
 
 /* ---------- Test changes: current model vs an editable proposal, side by side ---------- */

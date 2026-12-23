@@ -92,7 +92,7 @@ const FIND = [
   ['Which funds hold a stock?', 'Funds', '#/funds', 'fund ownership holders etf holding look up', { h: 'Which funds hold a stock' }],
   ['Holdings changes (fund buys & sells)', 'Holdings changes', '#/changes', 'fund holdings changes adds trims new positions', {}],
   ['Composite builder', 'Models', '#/models/composite', 'composite blend sleeves', {}],
-  ['Compare models', 'Models', '#/models/compare', 'model comparison side by side', {}],
+  ['Compare models', 'Models', '#/models/compare', 'model comparison side by side control current baseline proposed buys sells trades', {}],
   ['Return attribution between models (what drove the difference)', 'Models › Compare › Side by side', '#/models/compare', 'attribution contribution driver gap why outperform underperform compare models', {}],
   ['Risk contribution by holding (compare models)', 'Models › Compare › Side by side', '#/models/compare', 'risk contribution share of risk diversification ratio concentration', {}],
   ['Rolling returns & drawdowns (compare models)', 'Models › Compare › Side by side', '#/models/compare', 'rolling 1 year 3 month consistency drawdown underwater recovery', {}],
