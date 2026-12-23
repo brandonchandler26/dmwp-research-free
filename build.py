@@ -6,7 +6,7 @@ from pathlib import Path
 src = Path(__file__).parent / "src"
 html = (src / "template.html").read_text()
 css = (src / "style.css").read_text()
-js = "\n".join((src / f).read_text() for f in ["core.js", "method.js", "fmpx.js", "chart.js", "views.js", "watch.js", "models2.js", "extras.js", "versions.js", "cmpreport.js", "topstocks.js", "cheapmix.js", "assets.js", "history.js", "research.js", "etfscreen.js", "fed.js", "importer.js", "composite.js", "fundcompare.js", "fundpage.js", "tradytics.js", "gamma.js", "mechanics.js", "committee.js", "events.js", "jeeves.js", "agent.js", "pageask.js", "optim.js", "free.js", "tablekit.js", "finder.js", "tabscroll.js", "main.js"])
+js = "\n".join((src / f).read_text() for f in ["core.js", "method.js", "fmpx.js", "chart.js", "views.js", "watch.js", "models2.js", "extras.js", "versions.js", "cmpreport.js", "topstocks.js", "cheapmix.js", "assets.js", "history.js", "research.js", "etfscreen.js", "fed.js", "importer.js", "composite.js", "fundcompare.js", "fundpage.js", "tradytics.js", "gamma.js", "mechanics.js", "committee.js", "events.js", "jeeves.js", "agent.js", "pageask.js", "optim.js", "free.js", "tablekit.js", "finder.js", "tabscroll.js", "navpin.js", "main.js"])
 import json
 ed_file = Path(__file__).parent / "config" / "edition.json"
 EDITION = json.loads(ed_file.read_text()).get("edition", "full") if ed_file.exists() else "full"
