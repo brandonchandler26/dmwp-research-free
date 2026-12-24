@@ -1,42 +1,51 @@
-/* Keeps the bottom bar and the header on the edges of what you can actually see.
-   iOS places position:fixed / sticky against the "layout viewport". After the keyboard closes, on a fold/rotate, or while zoomed,
-   that can stay out of step with the visible screen, so the bar floats mid-page over the data and the header is gone.
-   Hidden zero-height markers show where iOS really puts "top" and "bottom"; the bars are moved by the difference.
-   When the two agree (the normal case) nothing is touched. */
-const NAVPIN = {
-  /* pure: vv = visual viewport, top/bottom = where the markers landed, layH = layout height, typing = a text box has focus */
-  calc({ vv, top, bottom, layH, typing }) {
-    const s = vv.scale || 1, zoomed = Math.abs(s - 1) > 0.01;
-    if (!zoomed && typing && vv.height < layH - 120) return { kb: true, nav: null, hdr: null };   // keyboard is up: leave the bars alone
-    const dy = vv.offsetTop + vv.height - bottom, dt = vv.offsetTop - top, r = n => Math.round(n * 100) / 100;
-    if (zoomed) return { nav: { x: r(vv.offsetLeft), y: r(dy), k: 1 / s, w: vv.width * s }, hdr: null };
-    return { nav: Math.abs(dy) > 1 ? { x: 0, y: r(dy), k: 1, w: 0 } : null, hdr: Math.abs(dt) > 1 ? r(dt) : null };
-  },
+/* Page frame. On touch screens the page itself never scrolls: the header and the bottom bar are fixed parts of a full-height
+   frame and only #scroller, between them, moves. iOS misreports where the visible screen is (keyboard close, fold/rotate, and
+   while scrolling), so nothing here measures the screen to place the header. An earlier version did, and iOS made it push the
+   header down the page and off the screen (Dec 24, 2026). With a mouse the page scrolls as usual under a sticky header.
+   Any code that reads or sets the scroll position goes through SCROLL, never window.scrollY / window.scrollTo. */
+const SCROLL = {
+  app: false,
+  box() { return document.getElementById('scroller'); },
+  el() { return SCROLL.app ? SCROLL.box() : document.scrollingElement || document.documentElement; },
+  y() { return SCROLL.el().scrollTop; },
+  room() { const e = SCROLL.el(); return e.scrollHeight - e.clientHeight; },
+  to(top, behavior) { SCROLL.el().scrollTo({ top, left: 0, behavior: behavior || 'auto' }); },
+  on(fn) { (SCROLL.app ? SCROLL.box() : window).addEventListener('scroll', fn, { passive: true }); },
   typing() { const a = document.activeElement; return !!a && (a.isContentEditable || a.tagName === 'TEXTAREA' || (a.tagName === 'INPUT' && !/^(checkbox|radio|button|submit|file|range|color)$/.test(a.type))); },
+  /* iOS slides the whole frame up to show a text box above the keyboard and can leave it there: put it back */
+  settle() {
+    const vv = window.visualViewport;
+    if (SCROLL.app && !SCROLL.typing() && !(vv && Math.abs(vv.scale - 1) > 0.01) && (window.scrollY || window.scrollX)) window.scrollTo(0, 0);
+  },
   init() {
-    const vv = window.visualViewport, nav = document.querySelector('nav.bottom'), hdr = document.querySelector('header.top');
-    if (!vv || !nav || !hdr) return;
-    const mk = edge => { const i = document.createElement('i'); i.setAttribute('aria-hidden', 'true'); i.className = 'noprint'; i.style.cssText = `position:fixed;left:0;${edge}:0;width:1px;height:0;visibility:hidden;pointer-events:none`; document.body.appendChild(i); return i; };
-    const mT = mk('top'), mB = mk('bottom');
-    let raf = 0, timers = [], on = false;
-    const pin = () => { raf = 0;
-      const root = document.documentElement;
-      const c = NAVPIN.calc({ vv, top: mT.getBoundingClientRect().top, bottom: mB.getBoundingClientRect().bottom, layH: root.clientHeight, typing: NAVPIN.typing() });
-      if (!c.nav && c.hdr == null && !on) return;
-      on = !!c.nav || c.hdr != null;
-      const n = c.nav;
-      nav.style.transformOrigin = n ? '0 100%' : ''; nav.style.transform = n ? `translate(${n.x}px, ${n.y}px) scale(${n.k})` : '';
-      nav.style.width = n && n.w ? n.w + 'px' : ''; nav.style.right = n && n.w ? 'auto' : '';
-      hdr.style.transform = c.hdr != null ? `translateY(${c.hdr}px)` : '';
-    };
-    const req = () => { if (!raf) raf = requestAnimationFrame(pin); };
-    // iOS finishes keyboard, fold and rotate animations without a final event, so look again until it has settled
-    const settle = () => { timers.forEach(clearTimeout); timers = [60, 200, 400, 800, 1500].map(ms => setTimeout(pin, ms)); req(); };
-    vv.addEventListener('resize', settle); vv.addEventListener('scroll', req);
-    window.addEventListener('scroll', req, { passive: true }); document.addEventListener('touchend', settle, { passive: true });
-    ['resize', 'orientationchange', 'pageshow', 'hashchange'].forEach(ev => window.addEventListener(ev, settle));
-    ['focusin', 'focusout', 'visibilitychange'].forEach(ev => document.addEventListener(ev, settle));
-    settle();
+    if (!SCROLL.box() || !window.matchMedia || !matchMedia('(pointer:coarse)').matches) return;
+    SCROLL.app = true; document.documentElement.classList.add('app');
+    const later = () => [0, 100, 400, 900].forEach(ms => setTimeout(SCROLL.settle, ms));
+    document.addEventListener('focusout', later); window.addEventListener('scroll', later, { passive: true });
+    ['resize', 'orientationchange', 'pageshow'].forEach(ev => window.addEventListener(ev, later));
   },
 };
-if (typeof document !== 'undefined' && document.querySelector) NAVPIN.init();
+/* While pinch-zoomed, the bottom bar stays at the bottom of what you see at its normal size. Not zoomed: never touched. */
+const NAVPIN = {
+  /* pure: vv = visual viewport, layH = height of the frame */
+  calc({ vv, layH }) {
+    const s = vv.scale || 1, r = n => Math.round(n * 100) / 100;
+    if (Math.abs(s - 1) <= 0.01) return null;
+    return { x: r(vv.offsetLeft), y: r(vv.offsetTop + vv.height - layH), k: 1 / s, w: vv.width * s };
+  },
+  init() {
+    const vv = window.visualViewport, nav = document.querySelector('nav.bottom'); if (!vv || !nav) return;
+    let raf = 0, on = false;
+    const pin = () => { raf = 0;
+      const n = NAVPIN.calc({ vv, layH: SCROLL.app ? document.body.clientHeight : document.documentElement.clientHeight });
+      if (!n && !on) return;
+      on = !!n;
+      nav.style.transformOrigin = n ? '0 100%' : ''; nav.style.transform = n ? `translate(${n.x}px, ${n.y}px) scale(${n.k})` : '';
+      nav.style.width = n ? n.w + 'px' : ''; nav.style.right = n ? 'auto' : '';
+    };
+    const req = () => { if (!raf) raf = requestAnimationFrame(pin); };
+    vv.addEventListener('resize', req); vv.addEventListener('scroll', req); window.addEventListener('orientationchange', () => setTimeout(pin, 300));
+    pin();
+  },
+};
+if (typeof document !== 'undefined' && document.querySelector) { SCROLL.init(); NAVPIN.init(); }

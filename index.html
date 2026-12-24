@@ -456,6 +456,21 @@ header.top .iconbtn.backbtn,body.hdrL header.top .iconbtn.backbtn{order:-5;margi
 .backbtn:disabled{opacity:.3;cursor:default}
 .backbtn:disabled:hover{background:none}
 
+/* ===== touch screens: a frame that never scrolls (html.app, set by SCROLL in navpin.js) =====
+   header, #scroller and bottom bar are stacked parts of a full-height column; only #scroller moves. Printing uses the normal page. */
+@media screen{
+  html.app,html.app body{height:100%;overflow:hidden;overscroll-behavior:none}
+  html.app body{display:flex;flex-direction:column;height:100dvh}
+  html.app header.top{position:relative;flex:none}
+  html.app #scroller{flex:1 1 0;min-height:0;position:relative;overflow:auto;overscroll-behavior:contain}
+  html.app .shell{min-height:100%}
+  html.app nav.bottom{position:relative;flex:none}
+}
+/* home-screen app: no browser bars, so 100vh is the whole screen (iOS can come up short with 100dvh here) */
+@media screen and (display-mode:standalone){html.app body{height:100vh}}
+/* the bottom bar no longer covers the end of the page, so only leave room for the Ask pill */
+@media screen and (max-width:900px){html.app body:not(.px-on) main{padding-bottom:24px}html.app body.px-on main{padding-bottom:76px}}
+
 </style>
 </head>
 <body>
@@ -468,6 +483,7 @@ header.top .iconbtn.backbtn,body.hdrL header.top .iconbtn.backbtn{order:-5;margi
   <button class="iconbtn fresh" id="freshBtn" title="Get fresh data: live quotes now, and restart the data robot"><span class="fic">↻</span><span class="flab"> Fresh data</span></button>
   <a class="iconbtn gear" href="#/settings" title="Settings (shortcut: ,)" aria-label="Settings">⚙<i id="gearDot" class="syncdot"></i></a>
 </header>
+<div id="scroller">
 <div class="shell">
   <nav class="side">
     <a href="#/markets" data-v="markets"><span class="ic">◉</span>Markets</a>
@@ -496,6 +512,7 @@ header.top .iconbtn.backbtn,body.hdrL header.top .iconbtn.backbtn{order:-5;margi
     <div class="tiny muted" style="padding:16px 12px;line-height:1.5">Personal research tool.</div>
   </nav>
   <main id="main"></main>
+</div>
 </div>
 <nav class="bottom">
   <a href="#/markets" data-v="markets"><span class="ic">◉</span>Markets</a>
@@ -2803,9 +2820,10 @@ document.addEventListener('click', e => {
   if (pop && pop.dataset.k === b.dataset.mi) { pop.remove(); return; }
   if (pop) pop.remove();
   const p = document.createElement('div'); p.id = 'miPop'; p.dataset.k = b.dataset.mi; p.className = 'mipop'; p.innerHTML = miHTML(b.dataset.mi);
-  document.body.appendChild(p);
+  const host = SCROLL.app ? SCROLL.box() : document.body, o = SCROLL.app ? host.getBoundingClientRect() : { left: 0, top: 0 };   // inside what scrolls, so it moves with the number
+  host.appendChild(p);
   const r = b.getBoundingClientRect(), w = Math.min(360, window.innerWidth - 16);
-  p.style.width = w + 'px'; p.style.left = Math.max(8, Math.min(window.innerWidth - w - 8, r.left + window.scrollX - w / 2)) + 'px'; p.style.top = (r.bottom + window.scrollY + 6) + 'px';
+  p.style.width = w + 'px'; p.style.left = Math.max(8, Math.min(window.innerWidth - w - 8, r.left - o.left + SCROLL.el().scrollLeft - w / 2)) + 'px'; p.style.top = (r.bottom - o.top + SCROLL.y() + 6) + 'px';
 }, true);
 function vMethodology() {
   const shown = Object.entries(METHOD).filter(([k]) => !(freeFeed() && k === 'ret.fmp')), groups = [...new Set(shown.map(([, m]) => m.g))];
@@ -8151,7 +8169,7 @@ async function vEconomy() {
     $('#ecNote').textContent = `${s.d.length} observations since ${s.d[0]} · tap any tile to chart it`;
     $$('.tiles .tile[data-k]').forEach(t => t.style.borderColor = t.dataset.k === cur ? 'var(--accent)' : '');
   };
-  $$('.tiles .tile[data-k]').forEach(t => t.onclick = () => { cur = t.dataset.k; LS.set('dmwp:eck', cur); drawE(); window.scrollTo({ top: 0, behavior: 'smooth' }); });
+  $$('.tiles .tile[data-k]').forEach(t => t.onclick = () => { cur = t.dataset.k; LS.set('dmwp:eck', cur); drawE(); SCROLL.to(0, 'smooth'); });
   wireSeg('ecRng', k => { LS.set('dmwp:ecrng', k); drawE(); }); drawE();
   fedCheckLive().then(got => { if (got && $('#ecCh') && cur === 'federalFunds') drawE(); }).catch(() => { });   // decision-day clock: a statement out but not in the robot's file yet
   wireYieldHist();
@@ -9399,13 +9417,13 @@ function vCompositeBuilder() {
   $$('#cbMix .chip').forEach(c => c.onclick = () => { c.classList.toggle('on'); prev(); });
   ['cbEq', 'cbFi', 'cbReb', 'cbAuto'].forEach(id => $('#' + id).onchange = prev);
   ['cbCustom', 'cbTpl', 'cbFee', 'cbCash', 'cbCashTk'].forEach(id => $('#' + id).oninput = debounce(() => { if ($('#cbPrev')) prev(); }, 250));
-  $$('[data-set]').forEach(b => b.onclick = () => { const x = compositeSetForm(fams[+b.dataset.set]); if (!x) return; CB.edit = { ids: x.ids }; CB.draft = x.form; vCompositeBuilder(); scrollTo(0, 0); });
+  $$('[data-set]').forEach(b => b.onclick = () => { const x = compositeSetForm(fams[+b.dataset.set]); if (!x) return; CB.edit = { ids: x.ids }; CB.draft = x.form; vCompositeBuilder(); SCROLL.to(0); });
   $('#cbClear').onclick = () => { cbReset(); vCompositeBuilder(); };
   $('#cbGo').onclick = () => {
     const o = form(), miss = need(o); if (miss) return toast(miss);
     const P = compositePlan(o, WS.models, ED && ED.ids), r = applyCompositePlan(P, o), skipped = P.length - r.made.length - r.upd.length;
     if (!r.made.length && !r.upd.length) return toast('Nothing saved: cash is more than the fixed-income share');
-    saveWS(); CB.made = [...new Set([...CB.made, ...r.made.map(m => m.id), ...r.upd.map(m => m.id)])]; cbReset(); vCompositeBuilder(); scrollTo(0, 0);
+    saveWS(); CB.made = [...new Set([...CB.made, ...r.made.map(m => m.id), ...r.upd.map(m => m.id)])]; cbReset(); vCompositeBuilder(); SCROLL.to(0);
     toast([r.made.length ? `${r.made.length} created` : '', r.upd.length ? `${r.upd.length} changed` : '', skipped ? `${skipped} skipped` : ''].filter(Boolean).join(', '), 3500);
   };
   prev();
@@ -11983,7 +12001,7 @@ function jaWire(out = $('#jvOut'), onFollow) {
       const sel = '#' + CSS.escape(`ja-${cite.dataset.k}-${cite.dataset.id}`), el = (turn && turn.querySelector(sel)) || document.querySelector(sel); if (el) { const d = el.closest('details'); if (d) d.open = true; el.scrollIntoView({ behavior: 'smooth', block: 'start' }); el.style.outline = '2px solid var(--accent)'; setTimeout(() => el.style.outline = '', 1600); } return; }
     const fol = e.target.closest('.jaFollow');
     if (fol && onFollow) { onFollow(fol.dataset.q); return; }
-    if (fol) { $('#jvQ').value = fol.dataset.q; jaGrow.fit($('#jvQ')); window.scrollTo({ top: 0, behavior: 'smooth' }); jvAsk(fol.dataset.q); return; }
+    if (fol) { $('#jvQ').value = fol.dataset.q; jaGrow.fit($('#jvQ')); SCROLL.to(0, 'smooth'); jvAsk(fol.dataset.q); return; }
     const box = e.target.closest('.jaFb'); if (!box) return;
     const ids = [...box.dataset.used.split(','), ...box.dataset.new.split(',')].filter(Boolean);
     if (e.target.dataset.fb) {
@@ -12234,14 +12252,16 @@ const PX = {
     const vv = window.visualViewport, layer = $('#pxLayer'); if (!vv || !layer) return;
     let raf = 0;
     const pin = () => { raf = 0; const s = vv.scale || 1;
+      // offsets only count while zoomed or with the keyboard up; otherwise the frame can't move and iOS can report a wrong one
+      const still = SCROLL.app && Math.abs(s - 1) <= 0.01 && vv.height > document.body.clientHeight - 120, ox = still ? 0 : vv.offsetLeft, oy = still ? 0 : vv.offsetTop;
       layer.style.width = (vv.width * s) + 'px'; layer.style.height = (vv.height * s) + 'px';
-      layer.style.transform = `translate(${vv.offsetLeft}px, ${vv.offsetTop}px) scale(${1 / s})`; };
+      layer.style.transform = `translate(${ox}px, ${oy}px) scale(${1 / s})`; };
     const req = () => { if (!raf) raf = requestAnimationFrame(pin); };
-    vv.addEventListener('resize', req); vv.addEventListener('scroll', req); window.addEventListener('scroll', req, { passive: true }); window.addEventListener('orientationchange', () => setTimeout(pin, 300));
+    vv.addEventListener('resize', req); vv.addEventListener('scroll', req); SCROLL.on(req); window.addEventListener('orientationchange', () => setTimeout(pin, 300));
     pin();
     // the pill shrinks to a small ✦ once you scroll, so it covers less of the page
-    const mini = () => $('#pxPill') && $('#pxPill').classList.toggle('mini', (window.scrollY || document.documentElement.scrollTop) > 120);
-    window.addEventListener('scroll', mini, { passive: true }); mini();
+    const mini = () => $('#pxPill') && $('#pxPill').classList.toggle('mini', SCROLL.y() > 120);
+    SCROLL.on(mini); mini();
   },
   sync() {   // after every route
     PX.mount();
@@ -13668,48 +13688,57 @@ if (typeof document !== 'undefined' && document.documentElement && typeof Mutati
   if (document.body) scan(document.body);
 }
 
-/* Keeps the bottom bar and the header on the edges of what you can actually see.
-   iOS places position:fixed / sticky against the "layout viewport". After the keyboard closes, on a fold/rotate, or while zoomed,
-   that can stay out of step with the visible screen, so the bar floats mid-page over the data and the header is gone.
-   Hidden zero-height markers show where iOS really puts "top" and "bottom"; the bars are moved by the difference.
-   When the two agree (the normal case) nothing is touched. */
-const NAVPIN = {
-  /* pure: vv = visual viewport, top/bottom = where the markers landed, layH = layout height, typing = a text box has focus */
-  calc({ vv, top, bottom, layH, typing }) {
-    const s = vv.scale || 1, zoomed = Math.abs(s - 1) > 0.01;
-    if (!zoomed && typing && vv.height < layH - 120) return { kb: true, nav: null, hdr: null };   // keyboard is up: leave the bars alone
-    const dy = vv.offsetTop + vv.height - bottom, dt = vv.offsetTop - top, r = n => Math.round(n * 100) / 100;
-    if (zoomed) return { nav: { x: r(vv.offsetLeft), y: r(dy), k: 1 / s, w: vv.width * s }, hdr: null };
-    return { nav: Math.abs(dy) > 1 ? { x: 0, y: r(dy), k: 1, w: 0 } : null, hdr: Math.abs(dt) > 1 ? r(dt) : null };
-  },
+/* Page frame. On touch screens the page itself never scrolls: the header and the bottom bar are fixed parts of a full-height
+   frame and only #scroller, between them, moves. iOS misreports where the visible screen is (keyboard close, fold/rotate, and
+   while scrolling), so nothing here measures the screen to place the header. An earlier version did, and iOS made it push the
+   header down the page and off the screen (Dec 24, 2026). With a mouse the page scrolls as usual under a sticky header.
+   Any code that reads or sets the scroll position goes through SCROLL, never window.scrollY / window.scrollTo. */
+const SCROLL = {
+  app: false,
+  box() { return document.getElementById('scroller'); },
+  el() { return SCROLL.app ? SCROLL.box() : document.scrollingElement || document.documentElement; },
+  y() { return SCROLL.el().scrollTop; },
+  room() { const e = SCROLL.el(); return e.scrollHeight - e.clientHeight; },
+  to(top, behavior) { SCROLL.el().scrollTo({ top, left: 0, behavior: behavior || 'auto' }); },
+  on(fn) { (SCROLL.app ? SCROLL.box() : window).addEventListener('scroll', fn, { passive: true }); },
   typing() { const a = document.activeElement; return !!a && (a.isContentEditable || a.tagName === 'TEXTAREA' || (a.tagName === 'INPUT' && !/^(checkbox|radio|button|submit|file|range|color)$/.test(a.type))); },
+  /* iOS slides the whole frame up to show a text box above the keyboard and can leave it there: put it back */
+  settle() {
+    const vv = window.visualViewport;
+    if (SCROLL.app && !SCROLL.typing() && !(vv && Math.abs(vv.scale - 1) > 0.01) && (window.scrollY || window.scrollX)) window.scrollTo(0, 0);
+  },
   init() {
-    const vv = window.visualViewport, nav = document.querySelector('nav.bottom'), hdr = document.querySelector('header.top');
-    if (!vv || !nav || !hdr) return;
-    const mk = edge => { const i = document.createElement('i'); i.setAttribute('aria-hidden', 'true'); i.className = 'noprint'; i.style.cssText = `position:fixed;left:0;${edge}:0;width:1px;height:0;visibility:hidden;pointer-events:none`; document.body.appendChild(i); return i; };
-    const mT = mk('top'), mB = mk('bottom');
-    let raf = 0, timers = [], on = false;
-    const pin = () => { raf = 0;
-      const root = document.documentElement;
-      const c = NAVPIN.calc({ vv, top: mT.getBoundingClientRect().top, bottom: mB.getBoundingClientRect().bottom, layH: root.clientHeight, typing: NAVPIN.typing() });
-      if (!c.nav && c.hdr == null && !on) return;
-      on = !!c.nav || c.hdr != null;
-      const n = c.nav;
-      nav.style.transformOrigin = n ? '0 100%' : ''; nav.style.transform = n ? `translate(${n.x}px, ${n.y}px) scale(${n.k})` : '';
-      nav.style.width = n && n.w ? n.w + 'px' : ''; nav.style.right = n && n.w ? 'auto' : '';
-      hdr.style.transform = c.hdr != null ? `translateY(${c.hdr}px)` : '';
-    };
-    const req = () => { if (!raf) raf = requestAnimationFrame(pin); };
-    // iOS finishes keyboard, fold and rotate animations without a final event, so look again until it has settled
-    const settle = () => { timers.forEach(clearTimeout); timers = [60, 200, 400, 800, 1500].map(ms => setTimeout(pin, ms)); req(); };
-    vv.addEventListener('resize', settle); vv.addEventListener('scroll', req);
-    window.addEventListener('scroll', req, { passive: true }); document.addEventListener('touchend', settle, { passive: true });
-    ['resize', 'orientationchange', 'pageshow', 'hashchange'].forEach(ev => window.addEventListener(ev, settle));
-    ['focusin', 'focusout', 'visibilitychange'].forEach(ev => document.addEventListener(ev, settle));
-    settle();
+    if (!SCROLL.box() || !window.matchMedia || !matchMedia('(pointer:coarse)').matches) return;
+    SCROLL.app = true; document.documentElement.classList.add('app');
+    const later = () => [0, 100, 400, 900].forEach(ms => setTimeout(SCROLL.settle, ms));
+    document.addEventListener('focusout', later); window.addEventListener('scroll', later, { passive: true });
+    ['resize', 'orientationchange', 'pageshow'].forEach(ev => window.addEventListener(ev, later));
   },
 };
-if (typeof document !== 'undefined' && document.querySelector) NAVPIN.init();
+/* While pinch-zoomed, the bottom bar stays at the bottom of what you see at its normal size. Not zoomed: never touched. */
+const NAVPIN = {
+  /* pure: vv = visual viewport, layH = height of the frame */
+  calc({ vv, layH }) {
+    const s = vv.scale || 1, r = n => Math.round(n * 100) / 100;
+    if (Math.abs(s - 1) <= 0.01) return null;
+    return { x: r(vv.offsetLeft), y: r(vv.offsetTop + vv.height - layH), k: 1 / s, w: vv.width * s };
+  },
+  init() {
+    const vv = window.visualViewport, nav = document.querySelector('nav.bottom'); if (!vv || !nav) return;
+    let raf = 0, on = false;
+    const pin = () => { raf = 0;
+      const n = NAVPIN.calc({ vv, layH: SCROLL.app ? document.body.clientHeight : document.documentElement.clientHeight });
+      if (!n && !on) return;
+      on = !!n;
+      nav.style.transformOrigin = n ? '0 100%' : ''; nav.style.transform = n ? `translate(${n.x}px, ${n.y}px) scale(${n.k})` : '';
+      nav.style.width = n ? n.w + 'px' : ''; nav.style.right = n ? 'auto' : '';
+    };
+    const req = () => { if (!raf) raf = requestAnimationFrame(pin); };
+    vv.addEventListener('resize', req); vv.addEventListener('scroll', req); window.addEventListener('orientationchange', () => setTimeout(pin, 300));
+    pin();
+  },
+};
+if (typeof document !== 'undefined' && document.querySelector) { SCROLL.init(); NAVPIN.init(); }
 
 /* ‹ Back (header): the previous page, at the spot you had scrolled to. Uses the browser's own history, so swipe-back, Alt+← and
    this button agree. Each history entry carries its position (state.bn); 0 = the first page of this visit, nothing to go back to.
@@ -13750,8 +13779,8 @@ const NAVBACK = {
     evs.forEach(e => addEventListener(e, off, { passive: true }));
     const go = () => {
       if (stop || tok !== NAVBACK.tok) return off();
-      if (document.documentElement.scrollHeight - window.innerHeight >= y - 2) { window.scrollTo(0, y); if (Math.abs(window.scrollY - y) < 3 && Date.now() > end - 4400) return off(); }
-      if (Date.now() > end) { window.scrollTo(0, y); return off(); }
+      if (SCROLL.room() >= y - 2) { SCROLL.to(y); if (Math.abs(SCROLL.y() - y) < 3 && Date.now() > end - 4400) return off(); }
+      if (Date.now() > end) { SCROLL.to(y); return off(); }
       setTimeout(go, 100);
     };
     go();
@@ -13759,7 +13788,7 @@ const NAVBACK = {
   init() {
     const N = NAVBACK, s = history.state; try { history.scrollRestoration = 'manual'; } catch (e) { }
     N.cur = s && Number.isInteger(s.bn) ? s.bn : 0; N.put(N.cur); N.pages[N.cur] = location.hash || '#/markets';
-    addEventListener('scroll', () => { if (!N.moving) N.y[N.cur] = window.scrollY; }, { passive: true });
+    SCROLL.on(() => { if (!N.moving) N.y[N.cur] = SCROLL.y(); });
     const b = document.getElementById('backBtn'); if (b) b.onclick = N.back;
     addEventListener('hashchange', async () => { N.moving = true; const y = N.step(), tok = N.tok; setTimeout(() => { if (tok === N.tok) N.moving = false; }, 150); N.restore(y); await route(); if (tok === N.tok) N.draw(); });
     N.draw();
@@ -13784,7 +13813,7 @@ async function route() {
   const view = VIEWS[parts[0]] && !blocked ? parts[0] : 'markets';
   $$('nav a[data-v]').forEach(a => a.classList.toggle('on', a.dataset.v === (view === 'report' ? 'models' : view === 'pulse' ? 'markets' : view)));
   QW.clear();
-  window.scrollTo(0, 0);
+  SCROLL.to(0);
   if (D.mode === 'locked' && view !== 'settings') {
     main().innerHTML = `<div class="card"><h2>Data key needed</h2><p>${esc(D.lockMsg || 'This data is sealed.')}.</p><p class="small muted">The market data and your models are encrypted in the public repo. Paste your data key once on this device and everything opens. The key is in your password manager, or under Settings › Data protection › Show this device's key on a device that already has it.</p><p><a class="btn pri" href="#/settings">Open Settings</a></p></div>`;
     return;
@@ -13884,7 +13913,7 @@ function setupSearch() {
    A home-screen (Add to Home Screen) copy of the site keeps its own cached page and has no pull-to-refresh, so after a
    deploy it can keep showing the old version. build.py stamps BUILD into the page and writes version.json; when they
    differ the bar offers a reload with ?v=<build>, which forces a fresh copy of the page. */
-const BUILD = "78dfbd7915";
+const BUILD = "4cc8dad48f";
 const UPD = {
   shown: false, last: 0, latest: null,
   async check(force) {

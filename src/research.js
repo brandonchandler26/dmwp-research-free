@@ -534,7 +534,7 @@ async function vEconomy() {
     $('#ecNote').textContent = `${s.d.length} observations since ${s.d[0]} · tap any tile to chart it`;
     $$('.tiles .tile[data-k]').forEach(t => t.style.borderColor = t.dataset.k === cur ? 'var(--accent)' : '');
   };
-  $$('.tiles .tile[data-k]').forEach(t => t.onclick = () => { cur = t.dataset.k; LS.set('dmwp:eck', cur); drawE(); window.scrollTo({ top: 0, behavior: 'smooth' }); });
+  $$('.tiles .tile[data-k]').forEach(t => t.onclick = () => { cur = t.dataset.k; LS.set('dmwp:eck', cur); drawE(); SCROLL.to(0, 'smooth'); });
   wireSeg('ecRng', k => { LS.set('dmwp:ecrng', k); drawE(); }); drawE();
   fedCheckLive().then(got => { if (got && $('#ecCh') && cur === 'federalFunds') drawE(); }).catch(() => { });   // decision-day clock: a statement out but not in the robot's file yet
   wireYieldHist();

@@ -16,7 +16,7 @@ async function route() {
   const view = VIEWS[parts[0]] && !blocked ? parts[0] : 'markets';
   $$('nav a[data-v]').forEach(a => a.classList.toggle('on', a.dataset.v === (view === 'report' ? 'models' : view === 'pulse' ? 'markets' : view)));
   QW.clear();
-  window.scrollTo(0, 0);
+  SCROLL.to(0);
   if (D.mode === 'locked' && view !== 'settings') {
     main().innerHTML = `<div class="card"><h2>Data key needed</h2><p>${esc(D.lockMsg || 'This data is sealed.')}.</p><p class="small muted">The market data and your models are encrypted in the public repo. Paste your data key once on this device and everything opens. The key is in your password manager, or under Settings › Data protection › Show this device's key on a device that already has it.</p><p><a class="btn pri" href="#/settings">Open Settings</a></p></div>`;
     return;

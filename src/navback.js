@@ -37,8 +37,8 @@ const NAVBACK = {
     evs.forEach(e => addEventListener(e, off, { passive: true }));
     const go = () => {
       if (stop || tok !== NAVBACK.tok) return off();
-      if (document.documentElement.scrollHeight - window.innerHeight >= y - 2) { window.scrollTo(0, y); if (Math.abs(window.scrollY - y) < 3 && Date.now() > end - 4400) return off(); }
-      if (Date.now() > end) { window.scrollTo(0, y); return off(); }
+      if (SCROLL.room() >= y - 2) { SCROLL.to(y); if (Math.abs(SCROLL.y() - y) < 3 && Date.now() > end - 4400) return off(); }
+      if (Date.now() > end) { SCROLL.to(y); return off(); }
       setTimeout(go, 100);
     };
     go();
@@ -46,7 +46,7 @@ const NAVBACK = {
   init() {
     const N = NAVBACK, s = history.state; try { history.scrollRestoration = 'manual'; } catch (e) { }
     N.cur = s && Number.isInteger(s.bn) ? s.bn : 0; N.put(N.cur); N.pages[N.cur] = location.hash || '#/markets';
-    addEventListener('scroll', () => { if (!N.moving) N.y[N.cur] = window.scrollY; }, { passive: true });
+    SCROLL.on(() => { if (!N.moving) N.y[N.cur] = SCROLL.y(); });
     const b = document.getElementById('backBtn'); if (b) b.onclick = N.back;
     addEventListener('hashchange', async () => { N.moving = true; const y = N.step(), tok = N.tok; setTimeout(() => { if (tok === N.tok) N.moving = false; }, 150); N.restore(y); await route(); if (tok === N.tok) N.draw(); });
     N.draw();

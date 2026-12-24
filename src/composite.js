@@ -145,13 +145,13 @@ function vCompositeBuilder() {
   $$('#cbMix .chip').forEach(c => c.onclick = () => { c.classList.toggle('on'); prev(); });
   ['cbEq', 'cbFi', 'cbReb', 'cbAuto'].forEach(id => $('#' + id).onchange = prev);
   ['cbCustom', 'cbTpl', 'cbFee', 'cbCash', 'cbCashTk'].forEach(id => $('#' + id).oninput = debounce(() => { if ($('#cbPrev')) prev(); }, 250));
-  $$('[data-set]').forEach(b => b.onclick = () => { const x = compositeSetForm(fams[+b.dataset.set]); if (!x) return; CB.edit = { ids: x.ids }; CB.draft = x.form; vCompositeBuilder(); scrollTo(0, 0); });
+  $$('[data-set]').forEach(b => b.onclick = () => { const x = compositeSetForm(fams[+b.dataset.set]); if (!x) return; CB.edit = { ids: x.ids }; CB.draft = x.form; vCompositeBuilder(); SCROLL.to(0); });
   $('#cbClear').onclick = () => { cbReset(); vCompositeBuilder(); };
   $('#cbGo').onclick = () => {
     const o = form(), miss = need(o); if (miss) return toast(miss);
     const P = compositePlan(o, WS.models, ED && ED.ids), r = applyCompositePlan(P, o), skipped = P.length - r.made.length - r.upd.length;
     if (!r.made.length && !r.upd.length) return toast('Nothing saved: cash is more than the fixed-income share');
-    saveWS(); CB.made = [...new Set([...CB.made, ...r.made.map(m => m.id), ...r.upd.map(m => m.id)])]; cbReset(); vCompositeBuilder(); scrollTo(0, 0);
+    saveWS(); CB.made = [...new Set([...CB.made, ...r.made.map(m => m.id), ...r.upd.map(m => m.id)])]; cbReset(); vCompositeBuilder(); SCROLL.to(0);
     toast([r.made.length ? `${r.made.length} created` : '', r.upd.length ? `${r.upd.length} changed` : '', skipped ? `${skipped} skipped` : ''].filter(Boolean).join(', '), 3500);
   };
   prev();

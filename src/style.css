@@ -439,3 +439,18 @@ body.rprint .report .tkbar{display:none!important}
 header.top .iconbtn.backbtn,body.hdrL header.top .iconbtn.backbtn{order:-5;margin:0 -4px 0 -8px;flex:none}
 .backbtn:disabled{opacity:.3;cursor:default}
 .backbtn:disabled:hover{background:none}
+
+/* ===== touch screens: a frame that never scrolls (html.app, set by SCROLL in navpin.js) =====
+   header, #scroller and bottom bar are stacked parts of a full-height column; only #scroller moves. Printing uses the normal page. */
+@media screen{
+  html.app,html.app body{height:100%;overflow:hidden;overscroll-behavior:none}
+  html.app body{display:flex;flex-direction:column;height:100dvh}
+  html.app header.top{position:relative;flex:none}
+  html.app #scroller{flex:1 1 0;min-height:0;position:relative;overflow:auto;overscroll-behavior:contain}
+  html.app .shell{min-height:100%}
+  html.app nav.bottom{position:relative;flex:none}
+}
+/* home-screen app: no browser bars, so 100vh is the whole screen (iOS can come up short with 100dvh here) */
+@media screen and (display-mode:standalone){html.app body{height:100vh}}
+/* the bottom bar no longer covers the end of the page, so only leave room for the Ask pill */
+@media screen and (max-width:900px){html.app body:not(.px-on) main{padding-bottom:24px}html.app body.px-on main{padding-bottom:76px}}

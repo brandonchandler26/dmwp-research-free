@@ -83,9 +83,10 @@ document.addEventListener('click', e => {
   if (pop && pop.dataset.k === b.dataset.mi) { pop.remove(); return; }
   if (pop) pop.remove();
   const p = document.createElement('div'); p.id = 'miPop'; p.dataset.k = b.dataset.mi; p.className = 'mipop'; p.innerHTML = miHTML(b.dataset.mi);
-  document.body.appendChild(p);
+  const host = SCROLL.app ? SCROLL.box() : document.body, o = SCROLL.app ? host.getBoundingClientRect() : { left: 0, top: 0 };   // inside what scrolls, so it moves with the number
+  host.appendChild(p);
   const r = b.getBoundingClientRect(), w = Math.min(360, window.innerWidth - 16);
-  p.style.width = w + 'px'; p.style.left = Math.max(8, Math.min(window.innerWidth - w - 8, r.left + window.scrollX - w / 2)) + 'px'; p.style.top = (r.bottom + window.scrollY + 6) + 'px';
+  p.style.width = w + 'px'; p.style.left = Math.max(8, Math.min(window.innerWidth - w - 8, r.left - o.left + SCROLL.el().scrollLeft - w / 2)) + 'px'; p.style.top = (r.bottom - o.top + SCROLL.y() + 6) + 'px';
 }, true);
 function vMethodology() {
   const shown = Object.entries(METHOD).filter(([k]) => !(freeFeed() && k === 'ret.fmp')), groups = [...new Set(shown.map(([, m]) => m.g))];

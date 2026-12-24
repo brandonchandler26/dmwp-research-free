@@ -325,7 +325,7 @@ function jaWire(out = $('#jvOut'), onFollow) {
       const sel = '#' + CSS.escape(`ja-${cite.dataset.k}-${cite.dataset.id}`), el = (turn && turn.querySelector(sel)) || document.querySelector(sel); if (el) { const d = el.closest('details'); if (d) d.open = true; el.scrollIntoView({ behavior: 'smooth', block: 'start' }); el.style.outline = '2px solid var(--accent)'; setTimeout(() => el.style.outline = '', 1600); } return; }
     const fol = e.target.closest('.jaFollow');
     if (fol && onFollow) { onFollow(fol.dataset.q); return; }
-    if (fol) { $('#jvQ').value = fol.dataset.q; jaGrow.fit($('#jvQ')); window.scrollTo({ top: 0, behavior: 'smooth' }); jvAsk(fol.dataset.q); return; }
+    if (fol) { $('#jvQ').value = fol.dataset.q; jaGrow.fit($('#jvQ')); SCROLL.to(0, 'smooth'); jvAsk(fol.dataset.q); return; }
     const box = e.target.closest('.jaFb'); if (!box) return;
     const ids = [...box.dataset.used.split(','), ...box.dataset.new.split(',')].filter(Boolean);
     if (e.target.dataset.fb) {

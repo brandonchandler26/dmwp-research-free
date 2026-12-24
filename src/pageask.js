@@ -130,14 +130,16 @@ const PX = {
     const vv = window.visualViewport, layer = $('#pxLayer'); if (!vv || !layer) return;
     let raf = 0;
     const pin = () => { raf = 0; const s = vv.scale || 1;
+      // offsets only count while zoomed or with the keyboard up; otherwise the frame can't move and iOS can report a wrong one
+      const still = SCROLL.app && Math.abs(s - 1) <= 0.01 && vv.height > document.body.clientHeight - 120, ox = still ? 0 : vv.offsetLeft, oy = still ? 0 : vv.offsetTop;
       layer.style.width = (vv.width * s) + 'px'; layer.style.height = (vv.height * s) + 'px';
-      layer.style.transform = `translate(${vv.offsetLeft}px, ${vv.offsetTop}px) scale(${1 / s})`; };
+      layer.style.transform = `translate(${ox}px, ${oy}px) scale(${1 / s})`; };
     const req = () => { if (!raf) raf = requestAnimationFrame(pin); };
-    vv.addEventListener('resize', req); vv.addEventListener('scroll', req); window.addEventListener('scroll', req, { passive: true }); window.addEventListener('orientationchange', () => setTimeout(pin, 300));
+    vv.addEventListener('resize', req); vv.addEventListener('scroll', req); SCROLL.on(req); window.addEventListener('orientationchange', () => setTimeout(pin, 300));
     pin();
     // the pill shrinks to a small ✦ once you scroll, so it covers less of the page
-    const mini = () => $('#pxPill') && $('#pxPill').classList.toggle('mini', (window.scrollY || document.documentElement.scrollTop) > 120);
-    window.addEventListener('scroll', mini, { passive: true }); mini();
+    const mini = () => $('#pxPill') && $('#pxPill').classList.toggle('mini', SCROLL.y() > 120);
+    SCROLL.on(mini); mini();
   },
   sync() {   // after every route
     PX.mount();
