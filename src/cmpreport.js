@@ -27,6 +27,13 @@ const CMPSEL = {
   toggle(id) { const [c, ...r] = CMPSEL.ids(); if (id === c) return; CMPSEL.set([c, ...(r.includes(id) ? r.filter(x => x !== id) : [...r, id])]); },
   swap() { const [c, d, ...r] = CMPSEL.ids(); if (d) CMPSEL.set([d, c, ...r]); },
 };
+/* which weights the comparison runs on: one choice for every model, shared by Compare models and Click Report */
+const CMPBASIS = { get: () => LS.get('dmwp:cmpbasis', 'today') === 'dated' ? 'dated' : 'today', set: b => LS.set('dmwp:cmpbasis', b) };
+const hasPast = ms => ms.some(m => (m.versions || []).length > 1);
+const basisSelect = (id, cur) => `<label class="small muted">Back-test uses<br><select class="in" id="${id}" style="width:100%">${Object.entries(BASIS_LABEL).map(([k, l]) => `<option value="${k}" ${k === cur ? 'selected' : ''}>${l}${k === 'today' ? ' for the whole period' : ', switching on each change date'}</option>`).join('')}</select></label>`;
+const basisBox = (basis, items, A) => `<div class="basisnote" style="margin:12px 0;padding:8px 12px;background:${items.some(x => x.ch) ? '#FFF6DB' : '#F4F6F9'};border-left:3px solid ${A || '#D4AF37'};border-radius:4px;color:#1B2433;font-size:12px;line-height:1.45"><b>How the back-test is calculated: ${items.some(x => x.ch) ? BASIS_LABEL[basis].toLowerCase() : BASIS_LABEL.today.toLowerCase()}.</b> ${esc(basisText(basis, items))}</div>`;
+/* in "past allocations" mode the standard wording "at the model weights shown" would be untrue */
+const basisDisc = (txt, past) => past ? String(txt).replace('held at the model weights shown', 'held at the allocation recorded for each date (which can differ from the weights shown)') : txt;
 const CTL_TAG = '<span class="ctl">Control</span>';
 const cmpNames = ms => ms.length < 2 ? (ms[0] || {}).name || '' : ms[0].name + ' → ' + ms.slice(1).map(m => m.name).join(', ');
 /* Trades that turn the control into the compared model (funds the model holds directly; stocks inside funds aren't traded) */
@@ -50,6 +57,7 @@ async function vCmpReport() {
       <label class="small muted">Control (current model)<br><select class="in" id="qBase" style="width:100%">${all.map((m, i) => `<option value="${m.id}" ${i ? '' : 'selected'}>${esc(m.name)}</option>`).join('')}</select></label>
       <label class="small muted">Benchmark (blank = the control's)<br><input class="in" id="qBench" value="${esc(cfg.bench || '')}" placeholder="${esc(baseM().benchmark || 'SPY')}" style="width:100%;text-transform:uppercase"></label>
       <div class="row" style="align-items:flex-end"><label class="small muted">Period<br><select class="in" id="qPer">${PERIODS.map(([l]) => `<option ${l === cfg.per ? 'selected' : ''}>${l}</option>`).join('')}</select></label><label class="small muted">Look-through rows<br><input class="in" id="qTop" type="number" min="5" max="200" value="${cfg.topN}" style="width:80px"></label></div>
+      ${hasPast(all) ? basisSelect('qBasis', CMPBASIS.get()) : ''}
       <div class="row" style="align-items:flex-end"><label class="small muted">Accent ${swatch('qAccent', cfg.accent, 'Accent color')}</label><button class="btn pri" id="qPrint">Print / Save PDF</button></div></div>
     <p class="tiny muted" style="margin:8px 0 0">${CTL_TAG} ${esc(cmpNames(all))}. Every change is measured from the control. Change the selection on Compare models.</p>
     <h3 style="margin-top:12px">Pages &amp; order</h3><div id="qSecs"></div>
@@ -61,7 +69,8 @@ async function vCmpReport() {
     $$('#qSecs [data-dn]').forEach(b => b.onclick = () => { const i = +b.dataset.dn; [cfg.order[i + 1], cfg.order[i]] = [cfg.order[i], cfg.order[i + 1]]; save(); secs(); build(); }); };
   $('#qPrep').oninput = e => { cfg.prepared = e.target.value; save(); $$('.qPrepOut').forEach(x => x.textContent = cfg.prepared); };
   $('#qFor').oninput = e => { cfg.for = e.target.value; save(); $$('.qForOut').forEach(x => x.textContent = cfg.for ? 'Prepared for ' + cfg.for : ''); };
-  $('#qDisc').oninput = e => { cfg.disc = e.target.value; save(); const d = $('#qDiscOut'); if (d) d.textContent = discText(cfg.disc); };
+  $('#qDisc').oninput = e => { cfg.disc = e.target.value; save(); const d = $('#qDiscOut'); if (d) d.textContent = basisDisc(discText(cfg.disc), CMPBASIS.get() === 'dated' && hasPast(all)); };
+  if ($('#qBasis')) $('#qBasis').onchange = e => { CMPBASIS.set(e.target.value); build(); };
   $('#qPer').onchange = e => { cfg.per = e.target.value; save(); build(); };
   $('#qBase').onchange = e => { CMPSEL.control(e.target.value); vCmpReport(); };
   $('#qBench').onchange = e => { cfg.bench = e.target.value.trim().toUpperCase(); e.target.value = cfg.bench; save(); build(); };
@@ -83,21 +92,31 @@ async function cmpBuild(doc, ms, cfg, opts = {}) {
   const live = !!opts.live, alive = opts.alive || (() => doc.isConnected), idp = live ? 'cl' : 'q';
   doc.innerHTML = `<p class="muted" style="padding:16px">${live ? 'Calculating…' : 'Building report…'}</p>`;
   const A = cfg.accent || '#D4AF37', init = 10000, on = k => !!cfg.on[k] && !(live && k === 'disc');
-  const R = await runModels(ms, String(cfg.per).startsWith('from:') ? cfg.per : perVal(cfg.per), opts.bench);
+  const basis = CMPBASIS.get(), perV = String(cfg.per).startsWith('from:') ? cfg.per : perVal(cfg.per);
+  const R = await runModels(ms, perV, opts.bench, { basis });
   if (!alive()) return;
   if (R.error) { doc.innerHTML = `<p class="muted" style="padding:16px">${esc(R.error)}</p>`; return; }
   const runs = R.runs, n = runs.length, two = n === 2;
+  // every report says which weights it ran on and, for a model that changed, what the other way gives (same dates only)
+  const chg = ms.map(m => datedChanges(m, R.bb.dates[0])), past = basis === 'dated' && chg.some(Boolean);
+  const O = chg.some(Boolean) ? await runModels(ms, perV, opts.bench, { basis: basis === 'today' ? 'dated' : 'today' }) : null;
+  if (!alive()) return;
+  const sameWin = O && !O.error && O.bb.dates[0] === R.bb.dates[0] && O.bb.dates[O.bb.dates.length - 1] === R.bb.dates[R.bb.dates.length - 1];
+  const BI = runs.map((r, k) => ({ name: r.m.name, ch: chg[k], R: r.sp.R, alt: sameWin ? O.runs[k].sp.R : null }));
+  R.basis = basis;
   const col = runs.map((r, k) => mColor('m:' + r.m.id, MC_PAL[k % MC_PAL.length]));
   const K = runs.map(r => riskStats(r.bt, R.bb, R.rf)), KB = riskStats(R.bb, R.bb, R.rf);
   const E = await Promise.all(runs.map(r => exposures(r.m.holdings))), EB = await exposures(R.bench.map(b => ({ t: b.t, w: b.w })));
   const LT = on('top') || on('glance') || on('chars') || on('intersect') ? await Promise.all(runs.map(async r => { const box = document.createElement('div'); await holdingsMatrix(r.m, box); return box._rows || []; })) : runs.map(() => []);
-  const st = on('stress') ? await stressTable([...runs.map(r => ({ targets: scheduleOf(r.m), rebalance: r.m.rebalance, fee: r.m.fee, feeFreq: r.m.feeFreq })), { targets: Object.fromEntries(R.bench.map(b => [b.t, b.w])), rebalance: 'M' }], R.al) : [];
+  const st = on('stress') ? await stressTable([...runs.map(r => ({ targets: tgOf(r.m.holdings), rebalance: r.m.rebalance, fee: r.m.fee, feeFreq: r.m.feeFreq })), { targets: Object.fromEntries(R.bench.map(b => [b.t, b.w])), rebalance: 'M' }], R.al) : [];
   if (!alive()) return;
   const srcNote = on('disc') ? await dataSourcesNote([...new Set([...runs.flatMap(r => allTickersDeep(r.m)), ...R.bench.map(b => b.t)])]) : '';
   if (!alive()) return;
   const H = cmpHoldings(runs.map(r => r.m.holdings), 0);
   const ltNames = {}; LT.forEach(rows => rows.forEach(x => { const k = x.tk || x.nm; if (k && !ltNames[k]) ltNames[k] = x.nm; }));
-  const HL = cmpHoldings(LT.map(rows => rows.map(x => ({ t: x.tk || x.nm, w: x.tot * 100 }))), 0);
+  // look-through weights are shares of the whole model (cash and unreported holdings included), as in the single-model
+  // report: rescaling them to 100% hid the cash (AAPL 3.83% here, 3.81% there). Only the overlap figure is per 100% of stocks.
+  const LL = LT.map(rows => rows.map(x => ({ t: x.tk || x.nm, w: x.tot * 100 }))), HL = cmpHoldings(LL, 0, true), HLn = cmpHoldings(LL, 0);
   const bName = R.bench.map(b => b.t + (R.bench.length > 1 ? ' ' + b.w : '')).join(', ');
   // what the benchmark actually is (a model reference like "@Equity benchmark" is spelled out with its holdings)
   const bModel = R.bench.length === 1 && String(R.bench[0].t).startsWith('@') ? modelByRef(R.bench[0].t) : null;
@@ -106,7 +125,7 @@ async function cmpBuild(doc, ms, cfg, opts = {}) {
   const yrsWin = (Date.parse(R.bb.dates[R.bb.dates.length - 1]) - Date.parse(R.bb.dates[0])) / 864e5 / 365.25;
   const FEE_TXT = { D: 'daily accrual', M: 'monthly in arrears', Q: 'quarterly in arrears', QA: 'quarterly in advance', A: 'annually in arrears' };
   const SPL = (R.al.spliced || []).filter(x => runs.some(r => (r.m.holdings || []).some(h => h.t === x.t)));
-  const aboutH = on('disc') ? await reportAboutHTML([...new Set([...runs.flatMap(r => allTickersDeep(r.m)), ...R.bench.map(b => b.t)])], {
+  const aboutH = on('disc') ? await reportAboutHTML([...new Set([...runs.flatMap(r => allTickersDeep(r.m)), ...R.bench.map(b => b.t)])], { past,
     bench: bDesc + '.',
     fee: runs.map(r => `${r.m.name}: ${+r.m.fee ? `${(+r.m.fee).toFixed(2)}% a year, ${({ D: 'accrued daily', M: 'billed monthly in arrears', Q: 'billed quarterly in arrears', QA: 'billed quarterly in advance', A: 'billed annually in arrears' })[r.m.feeFreq || FEE_DEFAULT]}${feeWindowNote(r.bt, r.m.fee, true)}` : 'none deducted'}`).join('; ') + '. Returns are shown after this fee. Fees taken on billing dates mean a period that is not a whole number of billing periods can carry more or less than a pro-rata fee.',
     standins: standinText(runs.map(r => ({ name: r.m.name, bt: r.bt })), R.al, [...new Set(runs.flatMap(r => allTickersDeep(r.m)))]) }) : '';
@@ -193,7 +212,7 @@ async function cmpBuild(doc, ms, cfg, opts = {}) {
   const dRet = runs.map(r => r.bt.r), dRetB = R.bb.r;
   const S = {
     glance: () => sec('glance', 'Changes at a glance', runs.slice(1).map((r, k) => {
-      const j = k + 1, s = H.sum[j], sl = HL.sum[j], b0 = runs[0];
+      const j = k + 1, s = H.sum[j], sl = HLn.sum[j], b0 = runs[0];
       const kv = [['Holdings', `${H.sum[0].n} → ${s.n}`], ['Holdings overlap', fmt.w(s.overlap, 1)], ['One-way turnover to switch', fmt.w(s.turnover, 1)], ['Look-through stock overlap', LT[0].length && LT[j].length ? fmt.w(sl.overlap, 1) : '—'],
         [isNum(r.sp.ann) && isNum(b0.sp.ann) ? 'Annualized return' : 'Total return', isNum(r.sp.ann) && isNum(b0.sp.ann) ? `<span class="${cls(r.sp.ann - b0.sp.ann)}">${dP(r.sp.ann - b0.sp.ann)} pp</span>` : `<span class="${cls(r.sp.R - b0.sp.R)}">${dP(r.sp.R - b0.sp.R)} pp</span>`], ['Volatility', `<span class="${cls(b0.sp.vol - r.sp.vol)}">${dP(r.sp.vol - b0.sp.vol)} pp</span>`], ['Sharpe ratio', `<span class="${cls(r.sp.sharpe - b0.sp.sharpe)}">${dX(r.sp.sharpe - b0.sp.sharpe)}</span>`], ['Max drawdown', `<span class="${cls(r.sp.mdd - b0.sp.mdd)}">${dP(r.sp.mdd - b0.sp.mdd)} pp</span>`],
         ['Expense ratio', isNum(erOf(E[j])) && isNum(erOf(E[0])) ? `<span class="${cls(erOf(E[0]) - erOf(E[j]))}">${fmt.pp(erOf(E[j]) - erOf(E[0]), 3)} pp</span>` : '—'], ['Stocks / bonds', `${fmt.w((E[0].asset.Stocks || 0) * 100, 0)} / ${fmt.w((E[0].asset.Bonds || 0) * 100, 0)} → ${fmt.w((E[j].asset.Stocks || 0) * 100, 0)} / ${fmt.w((E[j].asset.Bonds || 0) * 100, 0)}`]];
@@ -334,13 +353,13 @@ async function cmpBuild(doc, ms, cfg, opts = {}) {
         + (allUsed.length ? ` Holdings that did not exist yet are represented by a stand-in fund's returns until their own first trading day: ${allUsed.map(x => `${esc(x.t)} → ${esc(x.proxy)} (until ${esc(x.until)})`).join(', ')}. "Weight on stand-ins" is the share of each model (in column order) that is a stand-in during that scenario; † = more than 25%, so the result says more about the stand-ins than the actual funds.` : ' No stand-ins were needed: every holding traded through every scenario shown.');
       return sec('stress', 'Historical stress tests', body, note);
     },
-    disc: () => sec('disc', 'Important disclosures', `<p id="qDiscOut" class="small" style="white-space:pre-wrap;line-height:1.5">${esc(discText(cfg.disc))}</p>${aboutH}<p class="small" style="line-height:1.5">${esc(srcNote)}</p>`),
+    disc: () => sec('disc', 'Important disclosures', `<p id="qDiscOut" class="small" style="white-space:pre-wrap;line-height:1.5">${esc(basisDisc(discText(cfg.disc), past))}</p>${aboutH}<p class="small" style="line-height:1.5">${esc(srcNote)}</p>`),
   };
   const body = cfg.order.filter(on).map(k => S[k]()).join('');
-  doc.innerHTML = live ? body || '<p class="muted small">Turn on a section above.</p>'
+  doc.innerHTML = live ? basisBox(basis, BI, A) + (body || '<p class="muted small">Turn on a section above.</p>')
     : `<div class="rhead" style="background:#00205B;color:#fff;padding:18px 22px;border-bottom:4px solid ${A}"><div style="font-family:var(--serif);font-size:26px">Research Terminal</div></div>
     <div class="rbanner">${REPORT_BANNER}</div><div style="padding:16px 22px"><div class="row between"><div><div class="small muted">Model comparison report</div><h1 style="margin:2px 0">${esc(cmpNames(runs.map(r => r.m)))}</h1><div class="small">${CTL_TAG} <b>${esc(runs[0].m.name)}</b> is the current model. Every change is measured from it.</div><div class="small qForOut">${cfg.for ? 'Prepared for ' + esc(cfg.for) : ''}</div></div><div class="small" style="text-align:right">Prepared by <b class="qPrepOut">${esc(cfg.prepared)}</b><br>${new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })}<br><span class="muted">${esc(cfg.per)} · ${esc(R.bb.dates[0])} – ${esc(R.bb.dates[ND])}</span></div></div>
-    ${body}</div>`;
+    ${basisBox(basis, BI, A)}${body}</div>`;
   // charts
   doc._charts = [];
   const mk = (id, set) => { const el = doc.querySelector('#' + id); if (!el) return; const ch = new Chart(el); doc._charts.push(ch); ch.set(Object.assign({ fixed: !live, bg: '#FFFFFF' }, set)); };
@@ -430,7 +449,7 @@ async function cmpLive(box, sel) {
     const ms = last.runs.map(r => r.m), n = await ask('Name this comparison', cmpNames(ms) + ' · ' + new Date().toISOString().slice(0, 10)); if (!n) return;
     const keep = m => ({ id: m.id, name: m.name, holdings: JSON.parse(JSON.stringify(m.holdings)), benchmark: m.benchmark, rebalance: m.rebalance, fee: m.fee, feeFreq: m.feeFreq });
     const stats = last.runs.map(r => ({ R: r.sp.R, ann: r.sp.ann, vol: r.sp.vol, sharpe: r.sp.sharpe, mdd: r.sp.mdd, beta: r.sp.beta }));
-    const x = { id: uid(), name: n, at: new Date().toISOString(), asOf: last.bb.dates[last.bb.dates.length - 1], from: last.bb.dates[0], per: cfg.per, bench: benchStr(), models: ms.map(keep), stats, statsB: { R: last.sb.R, ann: last.sb.ann, vol: last.sb.vol, sharpe: last.sb.sharpe, mdd: last.sb.mdd }, note: '' };
+    const x = { id: uid(), name: n, at: new Date().toISOString(), asOf: last.bb.dates[last.bb.dates.length - 1], from: last.bb.dates[0], per: cfg.per, basis: last.basis, bench: benchStr(), models: ms.map(keep), stats, statsB: { R: last.sb.R, ann: last.sb.ann, vol: last.sb.vol, sharpe: last.sb.sharpe, mdd: last.sb.mdd }, note: '' };
     WS.cmpSnaps = WS.cmpSnaps || []; WS.cmpSnaps.push(x); saveWS(); toast('Saved — find it under Saved comparisons'); cmpLive(box, sel);
   };
   $$('#clSaved [data-del]').forEach(b => b.onclick = async () => { if (!(await sure('Delete this saved comparison?'))) return; WS.cmpSnaps = WS.cmpSnaps.filter(x => x.id !== b.dataset.del); saveWS(); cmpLive(box, sel); });
@@ -441,7 +460,7 @@ async function vCmpSnap(id) {
   const x = (WS.cmpSnaps || []).find(s => s.id === id); if (!x) { toast('That saved comparison is gone'); return nav('#/models/compare'); }
   const ms = x.models.map((m, k) => Object.assign({}, m, { id: 'snap' + k + '_' + (m.id || k), name: m.name + ' (as saved)' }));
   main().innerHTML = `<a class="small muted" href="#/models/compare">← Compare models</a><h1 style="margin:4px 0">${esc(x.name)}</h1>
-    <p class="small muted" style="margin:0 0 10px">Saved ${esc((x.at || '').slice(0, 10))} · numbers below are for ${esc(x.per)} (${esc(x.from)} – ${esc(x.asOf)}) · benchmark ${esc(x.bench)}</p>
+    <p class="small muted" style="margin:0 0 10px">Saved ${esc((x.at || '').slice(0, 10))} · numbers below are for ${esc(x.per)} (${esc(x.from)} – ${esc(x.asOf)}) · benchmark ${esc(x.bench)}${x.basis ? ` · back-test on ${esc(BASIS_LABEL[x.basis].toLowerCase())}` : ''}</p>
     <div class="card"><h2>Then: as saved</h2><div class="tbl-wrap"><table class="t"><tr><th class="l"></th>${x.models.map((m, k) => `<th>${esc(m.name)}${k ? '' : ' ' + CTL_TAG}</th>`).join('')}<th class="muted">Benchmark</th></tr>
       ${[['Total return', 'R', 1], ['Annualized return', 'ann', 1], ['Volatility', 'vol', 0], ['Sharpe ratio', 'sharpe', 2], ['Max drawdown', 'mdd', 1], ['Beta', 'beta', 2]].map(([l, k, f]) => `<tr><td class="txt l">${l}</td>${x.stats.map(s => `<td>${f === 2 ? fmt.x(s[k]) : fmt.pct(s[k], 2, !!f)}</td>`).join('')}<td class="muted">${x.statsB && k in x.statsB ? (f === 2 ? fmt.x(x.statsB[k]) : fmt.pct(x.statsB[k], 2, !!f)) : ''}</td></tr>`).join('')}</table></div>
       <label class="small muted" style="display:block;margin-top:8px">Notes<textarea class="in" id="snNote" rows="2" style="width:100%">${esc(x.note || '')}</textarea></label>

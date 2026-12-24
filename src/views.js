@@ -899,19 +899,21 @@ async function vCompare() {
   <h3 style="margin:14px 0 2px">2. Compare it with</h3><p class="small muted" style="margin:0 0 6px">The new or proposed models. Tap as many as you want; they show in the order you tap them.</p>
   <div class="row">${pick.filter(m => m.id !== sel[0]).map(m => `<span class="chip ${sel.includes(m.id) ? 'on' : ''}" data-id="${m.id}">${sel.includes(m.id) ? '✓ ' : ''}${esc(m.name)}</span>`).join('')}</div>
   ${models.length > 1 ? `<p class="notice" id="cSay" style="margin:12px 0 0">Showing the move from <b>${esc(models[0].name)}</b> (control) to ${models.slice(1).map(m => `<b>${esc(m.name)}</b>`).join(', ')}. Buys are what ${models.length > 2 ? 'each compared model' : 'the compared model'} holds more of than the control; sells are what it holds less of.</p>` : ''}
-  <div class="seg" id="cPer" style="margin-top:12px">${PERIODS.map(([l]) => `<button class="${l === per ? 'on' : ''}">${l}</button>`).join('')}</div></div>
+  <div class="seg" id="cPer" style="margin-top:12px">${PERIODS.map(([l]) => `<button class="${l === per ? 'on' : ''}">${l}</button>`).join('')}</div>
+  ${hasPast(models) ? `<h3 style="margin:14px 0 4px">Back-test uses</h3><div class="seg" id="cBasis">${Object.entries(BASIS_LABEL).map(([k, l]) => `<button data-b="${k}" class="${k === CMPBASIS.get() ? 'on' : ''}">${l}</button>`).join('')}</div><p class="tiny muted" style="margin:6px 0 0">Today's weights: judges the change itself, holdings against holdings. Past allocations: shows each model's own history, switching on the day it changed.</p>` : ''}</div>
   <div class="card chartcard"><div id="cLeg"></div><div id="cChart" style="height:360px"></div></div><div class="card"><div class="tbl-wrap" id="cTbl"></div></div><div id="cLive"></div>`;
   if ($('#cCtl')) $('#cCtl').onchange = e => { CMPSEL.control(e.target.value); vCompare(); };
   $('#cSwap').onclick = () => { CMPSEL.swap(); vCompare(); };
   $$('#cPick .chip[data-id]').forEach(c => c.onclick = () => { CMPSEL.toggle(c.dataset.id); vCompare(); });
   $$('#cPer button').forEach(b => b.onclick = () => { LS.set('dmwp:mper', b.textContent); vCompare(); });
+  $$('#cBasis button').forEach(b => b.onclick = () => { CMPBASIS.set(b.dataset.b); vCompare(); });
   $('#cRep').onclick = e => { if (models.length < 2) { e.preventDefault(); toast('Pick at least one model to compare with the control'); } };
   if (!models.length) { cmpLive($('#cLive'), []); return; }
   // common window: run all tickers together so every model starts on the same day
   // the same engine as the model page, the what-if table and the comparison report: one continuous run per model with
   // its own schedule, rebalancing and advisory fee, cut to the period (Dec 2026: this chart ran gross of fees from the
   // window start, so a 100/0 model YTD read 11.06% here and 9.95% everywhere else)
-  const RM = await runModels(models, perVal(per));
+  const RM = await runModels(models, perVal(per), undefined, { basis: CMPBASIS.get() });
   if (my !== vCompare.seq || !$('#cTbl')) return;
   if (RM.error) { $('#cTbl').innerHTML = `<p class="muted">${esc(RM.error)}</p>`; return; }
   const al = RM.al, i0 = RM.i0;
@@ -926,7 +928,7 @@ async function vCompare() {
   const dC = (a, b, dir, pct = true) => isNum(a) && isNum(b) ? `<td class="${cls((a - b) * dir)}">${fmt.pp((a - b) * (pct ? 100 : 1), 2)}${pct ? ' pp' : ''}</td>` : '<td>—</td>';
   $('#cTbl').innerHTML = `<table class="t"><tr><th class="l">Model</th><th>Total</th><th>Annualized</th><th>Volatility</th><th>Sharpe</th><th>Max DD</th></tr>${res.map((r, k) => `<tr><td class="txt">${esc(r.m.name)}${k ? '' : ' ' + CTL_TAG}</td><td class="${cls(r.s.R)}">${fmt.pct(r.s.R)}</td><td>${isNum(r.s.ann) ? fmt.pct(r.s.ann) : '<span class="muted">n/a (under 1 yr)</span>'}</td><td>${fmt.pct(r.s.vol, 2, false)}</td><td>${fmt.x(r.s.sharpe)}</td><td class="down">${fmt.pct(r.s.mdd)}</td></tr>`).join('')}
   ${res.slice(1).map(r => `<tr class="tot"><td class="txt">${res.length > 2 ? esc(r.m.name) + ': change' : 'Change'} vs control</td>${dC(r.s.R, c0.R, 1)}${dC(r.s.ann, c0.ann, 1)}${dC(r.s.vol, c0.vol, -1)}${dC(r.s.sharpe, c0.sharpe, 1, false)}${dC(r.s.mdd, c0.mdd, 1)}</tr>`).join('')}</table>
-  <p class="tiny muted">All models start ${esc(al.dates[i0])}${al.limiter && i0 === 0 ? ` (limited by ${esc(al.limiter)})` : ''}. Hypothetical back-test, after each model's advisory fee. Changes are the compared model minus the control; green is better, red is worse.</p>`;
+  <p class="tiny muted">All models start ${esc(al.dates[i0])}${al.limiter && i0 === 0 ? ` (limited by ${esc(al.limiter)})` : ''}. Hypothetical back-test${hasPast(models) ? ` on ${BASIS_LABEL[CMPBASIS.get()].toLowerCase()}` : ''}, after each model's advisory fee. Changes are the compared model minus the control; green is better, red is worse.</p>`;
   cmpLive($('#cLive'), models);
 }
 
@@ -959,7 +961,9 @@ async function vTest(id) {
     if (need.length) return loadPanel(out, [...new Set(need)], go);
     out.innerHTML = '<p class="muted">Calculating…</p>';
     const pr = perVal(LS.get('dmwp:tper', '5Y'));
-    const R = await runSet([m, P], bench, pr);
+    // both sides on the weights shown: this page judges the change itself, so the current side must not switch back to
+    // allocations the model held in the past
+    const R = await runSet([onBasis(m, 'today'), P], bench, pr);
     if (R.error) { out.innerHTML = `<p class="muted">${esc(R.error)}</p>`; return; }
     const [c, p] = R.res;
     const rows = [['Total return', 'R', 'pct'], ['Annualized return', 'ann', 'pct'], ['Volatility', 'vol', 'pct', 1], [`Sharpe (rf: ${R.rfSrc})`, 'sharpe', 'x'], ['Max drawdown', 'mdd', 'pct'], ['Beta vs benchmark', 'beta', 'x', 1], ['Upside capture', 'upCap', 'cap'], ['Downside capture', 'dnCap', 'cap', 1], ['Tracking error', 'te', 'pct', 1], ['Information ratio', 'ir', 'x']];
@@ -1163,7 +1167,7 @@ async function reportAboutHTML(tickers, o = {}) {
   const fixes = [...new Set(tickers)].filter(t => fx[t] && fx[t].length).map(t => `${t}: ${fx[t].join('; ')}`);   // every correction (audit L3: only the last 3 were listed)
   const P = (h, b) => `<p class="small" style="line-height:1.5;margin:6px 0"><b>${h}.</b> ${b}</p>`;
   return P('About this report', 'Made with Research Terminal, a personal research tool, using sources believed to be accurate but not guaranteed. For personal research. Not for redistribution.')
-    + P('Hypothetical performance', 'All returns, risk figures, stress tests and charts are hypothetical back-tests: each model is run at its stated weights using the funds\' historical total returns. The results are computed with hindsight, do not reflect actual trading, cash flows, taxes or transaction costs, and the models did not exist in their current form for most or all of the period shown. Under the SEC Marketing Rule (206(4)-1), hypothetical performance may only be shown to audiences with the resources to understand its risks and limitations, with these disclosures. Past performance, actual or hypothetical, does not guarantee future results.')
+    + P('Hypothetical performance', 'All returns, risk figures, stress tests and charts are hypothetical back-tests: each model is run at ' + (o.past ? 'the allocation recorded for each date, which can differ from the holdings listed,' : 'its stated weights') + ' using the funds\' historical total returns. The results are computed with hindsight, do not reflect actual trading, cash flows, taxes or transaction costs, and the models did not exist in their current form for most or all of the period shown. Under the SEC Marketing Rule (206(4)-1), hypothetical performance may only be shown to audiences with the resources to understand its risks and limitations, with these disclosures. Past performance, actual or hypothetical, does not guarantee future results.')
     + (o.bench ? P('Benchmark', esc(o.bench)) : '')
     + (o.fee ? P('Advisory fee', esc(o.fee)) : '')
     + (o.standins ? P('Stand-in funds', esc(o.standins)) : '')
@@ -1358,12 +1362,13 @@ async function vReport(id) {
   if (/^ask\//.test(id)) return vAskReport(id.slice(4));   // report from an Ask-about-this-page conversation (pageask.js)
   const m = WS.models.find(x => x.id === id); if (!m) return nav('#/models');
   const cfg = LS.get('dmwp:report', {}); cfg.order = cfg.order && cfg.order.length === REPORT_SECTIONS.length ? cfg.order : REPORT_SECTIONS.map(s => s[0]); cfg.on = cfg.on || Object.fromEntries(REPORT_SECTIONS.map(s => [s[0], true]));
-  cfg.prepared = cfg.prepared ?? ''; cfg.disc = cfg.disc ?? DEFAULT_DISC; cfg.accent = cfg.accent || '#D4AF37'; cfg.per = cfg.per || '5Y';
+  cfg.prepared = cfg.prepared ?? ''; cfg.disc = cfg.disc ?? DEFAULT_DISC; cfg.accent = cfg.accent || '#D4AF37'; cfg.per = cfg.per || '5Y'; cfg.basis = cfg.basis === 'today' ? 'today' : 'dated';   // a model's own report shows its history unless told otherwise
   const save = () => LS.set('dmwp:report', cfg);
   main().innerHTML = `<div class="noprint"><a class="small muted" href="#/models/${id}">← ${esc(m.name)}</a><h1 style="margin:4px 0 10px">Report builder</h1>
     <div class="card"><div class="grid g3">
       <label class="small muted">Prepared by<br><input class="in" id="rPrep" value="${esc(cfg.prepared)}" style="width:100%"></label>
       <label class="small muted">Prepared for (optional)<br><input class="in" id="rFor" value="${esc(cfg.for || '')}" style="width:100%"></label>
+      ${hasPast([m]) ? basisSelect('rBasis', cfg.basis) : ''}
       <div class="row" style="align-items:flex-end"><label class="small muted">Period<br><select class="in" id="rPer">${PERIODS.map(([l]) => `<option ${l === cfg.per ? 'selected' : ''}>${l}</option>`).join('')}</select></label><label class="small muted">Accent ${swatch('rAccent', cfg.accent, 'Accent color')}</label><button class="btn pri" id="rPrint">Print / Save PDF</button></div></div>
     <h3 style="margin-top:12px">Pages &amp; order</h3><div id="rSecs"></div>
     <details style="margin-top:8px"><summary class="small">Disclosures text</summary><textarea class="in" id="rDisc" rows="6" style="font-family:var(--sans)">${esc(discText(cfg.disc))}</textarea></details></div></div>
@@ -1374,7 +1379,8 @@ async function vReport(id) {
     $$('#rSecs [data-dn]').forEach(b => b.onclick = () => { const i = +b.dataset.dn; [cfg.order[i + 1], cfg.order[i]] = [cfg.order[i], cfg.order[i + 1]]; save(); secs(); build(); }); };
   $('#rPrep').oninput = e => { cfg.prepared = e.target.value; save(); $$('.rPrepOut').forEach(x => x.textContent = cfg.prepared); };
   $('#rFor').oninput = e => { cfg.for = e.target.value; save(); $$('.rForOut').forEach(x => x.textContent = cfg.for ? 'Prepared for ' + cfg.for : ''); };
-  $('#rDisc').oninput = e => { cfg.disc = e.target.value; save(); const d = $('#rDiscOut'); if (d) d.textContent = discText(cfg.disc); };
+  $('#rDisc').oninput = e => { cfg.disc = e.target.value; save(); const d = $('#rDiscOut'); if (d) d.textContent = basisDisc(discText(cfg.disc), cfg.basis === 'dated' && hasPast([m])); };
+  if ($('#rBasis')) $('#rBasis').onchange = e => { cfg.basis = e.target.value; save(); build(); };
   $('#rPer').onchange = e => { cfg.per = e.target.value; save(); build(); };
   $('.noprint input[type=color]').oninput = e => { cfg.accent = e.target.value; e.target.parentElement.style.background = cfg.accent; save(); build(); };
   $('#rPrint').onclick = reportPrint;
@@ -1383,13 +1389,16 @@ async function vReport(id) {
   let charts = [];
   const build = async () => {
     const doc = $('#rDoc'); doc.innerHTML = '<p class="muted">Building report…</p>';
-    const r = await runModel(m, perVal(cfg.per));
+    const r = await runModel(m, perVal(cfg.per), undefined, { basis: cfg.basis });
     if (r.error) { doc.innerHTML = `<p class="muted">${esc(r.error)}</p>`; return; }
+    const ch = datedChanges(m, r.bt.dates[0]), past = cfg.basis === 'dated' && !!ch, o = ch ? await runModel(m, perVal(cfg.per), undefined, { basis: cfg.basis === 'today' ? 'dated' : 'today' }) : null;
+    const sameWin = o && !o.error && o.bt.dates[0] === r.bt.dates[0] && o.bt.dates[o.bt.dates.length - 1] === r.bt.dates[r.bt.dates.length - 1];
+    const bnote = basisBox(cfg.basis, [{ name: m.name, ch, R: r.sp.R, alt: sameWin ? o.sp.R : null }], cfg.accent);
     const E = await exposures(m.holdings), EB = await exposures(r.bench.map(b => ({ t: b.t, w: b.w })));
     const k = riskStats(r.bt, r.bb, r.rf), init = +m.initial || 10000, A = cfg.accent;
     const srcNote = cfg.on.disc ? await dataSourcesNote([...allTickersDeep(m), ...r.bench.map(b => b.t)]) : '';
     const bM = r.bench.length === 1 && String(r.bench[0].t).startsWith('@') ? modelByRef(r.bench[0].t) : null;
-    const aboutH = cfg.on.disc ? await reportAboutHTML([...allTickersDeep(m), ...r.bench.map(b => b.t)], {
+    const aboutH = cfg.on.disc ? await reportAboutHTML([...allTickersDeep(m), ...r.bench.map(b => b.t)], { past,
       bench: bM ? `${bM.name} = ${(bM.holdings || []).filter(h => +h.w > 0).map(h => `${h.t} ${+(+h.w).toFixed(2)}%`).join(', ')} (a model; no advisory fee${+bM.fee ? `: the ${(+bM.fee).toFixed(2)}% fee set on that model is not charged when it is used as a benchmark` : ''}).` : `${r.bench.map(b => b.t + (r.bench.length > 1 ? ' ' + b.w + '%' : '')).join(', ')} (no advisory fee).`,
       standins: standinText([{ name: m.name, bt: r.bt }], r.al, allTickersDeep(m)),
       fee: +m.fee ? `${(+m.fee).toFixed(2)}% a year, ${({ D: 'accrued daily', M: 'billed monthly in arrears', Q: 'billed quarterly in arrears', QA: 'billed quarterly in advance', A: 'billed annually in arrears' })[m.feeFreq || FEE_DEFAULT]}; returns are shown after this fee.${feeWindowNote(r.bt, m.fee)}` : 'No advisory fee is deducted; returns are after fund expenses only.' }) : '';
@@ -1401,7 +1410,7 @@ async function vReport(id) {
     const calPart = y => y === String(new Date().getFullYear()) ? (cd0.slice(0, 4) === y && cd0.slice(5) > '01-07' ? ` (${mdy(cd0)} on)` : ' YTD')
       : cd0.slice(0, 4) === y && cd0.slice(5) > '01-07' ? ` (${mdy(cd0)}–Dec 31)` : cd1.slice(0, 4) === y && cd1.slice(5) < '12-24' ? ` (to ${mdy(cd1)})` : '';
     const calNote = yrs.some(y => calPart(y) && !/YTD/.test(calPart(y))) ? '<p class="tiny muted">A year in brackets is only partly inside the report period.</p>' : '';
-    const st = cfg.on.stress ? await stressTable([{ targets: scheduleOf(m), rebalance: m.rebalance, fee: m.fee, feeFreq: m.feeFreq }, { targets: Object.fromEntries(r.bench.map(b => [b.t, b.w])), rebalance: 'M' }], r.al) : [];
+    const st = cfg.on.stress ? await stressTable([{ targets: tgOf(m.holdings), rebalance: m.rebalance, fee: m.fee, feeFreq: m.feeFreq }, { targets: Object.fromEntries(r.bench.map(b => [b.t, b.w])), rebalance: 'M' }], r.al) : [];
     const lt = cfg.on.top ? await (async () => { const box = document.createElement('div'); await holdingsMatrix(m, box); return (box._rows || []).slice(0, 15); })() : [];
     const S = {
       stats: () => sec('Key statistics', `<div class="kv">${[['Period', `${r.bt.dates[0]} – ${r.bt.dates[r.bt.dates.length - 1]}`], ['Total return', fmt.pct(r.sp.R)], ['Annualized return', fmt.pct(r.sp.ann)], ['Benchmark annualized', fmt.pct(r.sb.ann)], ['Volatility', fmt.pct(r.sp.vol, 2, false)], ['Sharpe ratio', fmt.x(r.sp.sharpe)], ['Max drawdown', fmt.pct(r.sp.mdd)], ['Beta', fmt.x(k.beta)], ['Weighted expense ratio', isNum(wavg(E, 'er', 'erCov')) ? wavg(E, 'er', 'erCov').toFixed(3) + '%' : '—'], ['Advisory fee', m.fee ? (+m.fee).toFixed(2) + '%' : 'not deducted'], ['Rebalancing', ({ M: 'Monthly', Q: 'Quarterly', A: 'Annually', N: 'None' })[m.rebalance || 'Q']], ['Benchmark', esc(m.benchmark)]].map(([a, b]) => `<div>${a}<b>${b}</b></div>`).join('')}</div>`),
@@ -1420,11 +1429,11 @@ async function vReport(id) {
         return sec('Historical stress tests', `<table class="t"><tr><th class="l">Scenario</th><th class="l">Dates</th><th>Model</th><th>Benchmark</th><th>Weight on stand-ins</th></tr>${rows.map(s => { const sw = used(s).reduce((a, x) => a + W[x.t], 0); return `<tr><td class="txt l">${esc(s.name)}</td><td class="txt l small">${s.a} – ${s.b}</td><td>${fmt.pct(s.res[0].R, 1)}${sw > 0.25 ? '†' : ''}</td><td>${fmt.pct(s.res[1].R, 1)}</td><td class="small">${sw > 0 ? fmt.w(sw * 100, 0) : '0%'}</td></tr>`; }).join('')}</table>
           <p class="tiny muted">Back-tested at the model's current target weights; the model did not exist then and these are not actual results. ${allU.length ? `Holdings that did not exist yet use a stand-in fund's returns until their first trading day: ${allU.map(x => `${esc(x.t)} → ${esc(x.proxy)} (until ${esc(x.until)})`).join(', ')}. † = more than 25% of the model on stand-ins, so the result says more about the stand-ins than the actual funds.` : 'No stand-ins were needed: every holding traded through every scenario shown.'}</p>`);
       },
-      disc: () => sec('Important disclosures', `<p id="rDiscOut" class="small" style="white-space:pre-wrap;line-height:1.5">${esc(discText(cfg.disc))}</p>${aboutH}<p class="small" style="line-height:1.5">${esc(srcNote)}</p>`),
+      disc: () => sec('Important disclosures', `<p id="rDiscOut" class="small" style="white-space:pre-wrap;line-height:1.5">${esc(basisDisc(discText(cfg.disc), past))}</p>${aboutH}<p class="small" style="line-height:1.5">${esc(srcNote)}</p>`),
     };
     doc.innerHTML = `<div class="rhead" style="background:#00205B;color:#fff;padding:18px 22px;border-bottom:4px solid ${A}"><div style="font-family:var(--serif);font-size:26px">Research Terminal</div></div>
       <div class="rbanner">${REPORT_BANNER}</div><div style="padding:16px 22px"><div class="row between"><div><div class="small muted">Model portfolio report</div><h1 style="margin:2px 0">${esc(m.name)}</h1><div class="small rForOut">${cfg.for ? 'Prepared for ' + esc(cfg.for) : ''}</div></div><div class="small" style="text-align:right">Prepared by <b class="rPrepOut">${esc(cfg.prepared)}</b><br>${new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })}</div></div>
-      ${cfg.order.filter(x => cfg.on[x]).map(x => S[x]()).join('')}</div>`;
+      ${bnote}${cfg.order.filter(x => cfg.on[x]).map(x => S[x]()).join('')}</div>`;
     const rdoc = document.querySelector('.report'); if (rdoc) rdoc._charts = [];
     if (cfg.on.growth && $('#rG')) (rdoc._charts[0] = new Chart($('#rG'))).set({ fixed: true, log: true, bg: '#FFFFFF', x: r.bt.dates, series: [{ name: m.name, y: r.bt.val.map(v => v * init), type: 'line', color: '#00205B' }, { name: 'Benchmark', y: r.bb.val.map(v => v * init), type: 'line', color: A }], yfmt: usdK });
   };

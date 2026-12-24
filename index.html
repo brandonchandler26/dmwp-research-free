@@ -2001,7 +2001,7 @@ async function alignSeries(tickers, proxies = {}, opts = {}) {
   const isGross = t => String(t).startsWith('@') && (opts.grossAll || (opts.gross && opts.gross.has(String(t).toUpperCase())));
   for (const t of tickers) {
     if (t === 'CASH') continue;
-    const s = isGross(t) ? await modelSeries(t, true) : await prices(t);
+    const s = String(t).startsWith('@') ? await modelSeries(t, !!isGross(t), opts.basis) : await prices(t);
     if (!s || !s.ac.length) { missing.push(t); continue; }
     const p = proxies[t] && proxies[t] !== t ? await prices(proxies[t]) : null;
     if (p && p.d[0] < s.d[0]) {
@@ -2140,6 +2140,38 @@ function scheduleOf(m) {
   if (m.versions && m.versions.length) return m.versions.slice().sort((a, b) => a.from < b.from ? -1 : 1).map(v => ({ from: v.from, tg: tgOf(v.holdings) }));
   return [{ from: '0000', tg: tgOf(m.holdings) }];
 }
+/* Which weights a back-test runs on (Dec 23, 2026):
+     'dated' = the allocation recorded for each date, switching on the day the model changed (the engine's default)
+     'today' = the model's current holdings for the whole period
+   A comparison has to use one of them for every model. a 100/0 model on its recorded history (FVAL until Dec 22) against a
+   new model with no history read as a 4.54-point gap between two models holding the same funds; like for like it is 0.08. */
+const BASIS_LABEL = { today: "Today's weights", dated: 'Past allocations' };
+const onBasis = (m, basis) => basis === 'today' && m.versions && m.versions.length ? { ...m, versions: [] } : m;
+/* recorded allocation changes that take effect after the window's first date, plus what was held at that date */
+function datedChanges(m, d0) {
+  const V = (m.versions || []).slice().sort((a, b) => a.from < b.from ? -1 : 1), ch = V.slice(1).filter(v => v.from > d0);
+  if (!ch.length) return null;
+  const was = V.filter(v => v.from <= d0).pop() || V[0], D = cmpHoldings([was.holdings, m.holdings], 0);
+  return { dates: ch.map(v => v.from), sold: D.rows.filter(r => r.st[1] === 'REMOVED').map(r => ({ t: r.t, w: r.w[0] })), added: D.rows.filter(r => r.st[1] === 'ADDED').map(r => ({ t: r.t, w: r.w[1] })) };
+}
+/* The disclosure printed on every report and comparison. items = [{name, ch: datedChanges(), R, alt}], alt = the total
+   return on the other basis. Plain text. */
+function basisText(basis, items) {
+  const many = items.length > 1, C = items.filter(x => x.ch), pc = x => (x >= 0 ? '+' : '−') + Math.abs(x * 100).toFixed(2) + '%';
+  const list = a => a.length < 2 ? a.join('') : a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1];
+  if (!C.length) return `${many ? 'Every model runs' : 'The model runs'} at ${many ? 'its' : 'its'} current weights for the whole period; no allocation changes are recorded inside it.`;
+  const hist = x => { const cut = (a, f) => list(a.length > 6 ? [...a.slice(0, 5).map(f), `${a.length - 5} more`] : a.map(f));
+    const s = x.ch.sold.length ? `held ${cut(x.ch.sold, h => `${h.t} ${h.w.toFixed(1)}%`)}, since removed` : '', a = x.ch.added.length ? `did not hold ${cut(x.ch.added, h => h.t)}` : '';
+    return `${x.name} changed on ${list(x.ch.dates)}; ${x.ch.dates.length > 1 ? 'at the start of the period' : 'before that'} it ${[s, a].filter(Boolean).join(', and ') || 'held the same funds at different weights'}.`; };
+  if (basis === 'today') return `${many ? 'Every model runs at its current weights for the whole period, so differences between models come only from their holdings, weights and fees.' : 'The model runs at its current weights for the whole period.'} `
+    + C.map(x => `${hist(x)}${isNum(x.alt) ? ` Following its past allocations, it returned ${pc(x.alt)} instead of ${pc(x.R)}.` : ''}`).join(' ')
+    + ' A current mix was chosen with this period already known, so its back-test has the benefit of hindsight.';
+  const still = items.filter(x => !x.ch);
+  return `${many ? 'Each model runs' : 'The model runs'} on the allocation recorded for each date and switches on the day it changed, so these returns do not all come from the holdings listed. `
+    + C.map(x => `${hist(x)}${isNum(x.alt) ? ` At today's weights for the whole period, it returned ${pc(x.alt)} instead of ${pc(x.R)}.` : ''}`).join(' ')
+    + (many && still.length ? ` ${list(still.map(x => x.name))} ${still.length > 1 ? 'have' : 'has'} no recorded changes and ${still.length > 1 ? 'run' : 'runs'} at current weights throughout, so this is not a like-for-like comparison of the holdings.` : '')
+    + ' The first recorded allocation is also used for dates before the model was set up.';
+}
 const tickersOf = m => [...new Set([...(m.holdings || []), ...((m.versions || []).flatMap(v => v.holdings))].map(h => h.t).filter(Boolean))];
 /* A saved model used as a holding or benchmark ("@Model name") becomes a synthetic price series.
    As a holding (sleeve) it is net of its own advisory fee, as before. gross = true leaves the fee out: a model used
@@ -2157,11 +2189,12 @@ function benchGross(bench, models) {
 function liveTickers(models, bench) {
   return new Set([...models.flatMap(m => (m.holdings || []).filter(h => h.t && +h.w > 0).map(h => h.t)), ...(bench || []).map(b => b.t)].map(t => String(t).toUpperCase()));
 }
-async function modelSeries(ref, gross = false) {
-  const m = modelByRef(ref); if (!m || MODEL_STACK.has(m.id)) return null;
+async function modelSeries(ref, gross = false, basis = 'dated') {
+  const m0 = modelByRef(ref); if (!m0 || MODEL_STACK.has(m0.id)) return null;
+  const m = onBasis(m0, basis);
   MODEL_STACK.add(m.id);
   try {
-    const al = await alignSeries(tickersOf(m), proxiesOf([m]), gross ? { grossAll: true } : {});
+    const al = await alignSeries(tickersOf(m), proxiesOf([m]), { grossAll: gross, basis });
     if (al.dates.length < 2) return null;
     const raw = backtest(scheduleOf(m), al, 0, al.dates.length - 1, m.rebalance || 'Q');
     const bt = gross ? raw : applyFee(raw, m.fee, m.feeFreq, m.feeAccrue);
@@ -2274,11 +2307,12 @@ async function riskFree(al, i0, i1) {
   return v.length ? { rf: irxYield(mean(v)), src: '13-wk T-bill avg (bond-equivalent yield)' } : { rf: 0, src: 'none (0%)' };
 }
 async function runModel(model, period, toDate, opts = {}) {
+  model = onBasis(model, opts.basis);
   const hold = model.holdings.filter(h => h.t && h.w > 0);
   const bench = parseBlend(model.benchmark || 'SPY');
   const all = [...new Set([...tickersOf(model), ...bench.map(b => b.t)])];
   // opts.asBenchmark: this run IS a benchmark (a model used as one is shown without its own advisory fee, as everywhere else)
-  const al = await alignSeries(all, proxiesOf([model]), { gross: benchGross(bench, [model]), grossAll: !!opts.asBenchmark, live: liveTickers([model], bench) });
+  const al = await alignSeries(all, proxiesOf([model]), { gross: benchGross(bench, [model]), grossAll: !!opts.asBenchmark, live: liveTickers([model], bench), basis: opts.basis });
   if (al.dates.length < 3) return { error: 'Not enough price history yet for these tickers.', al };
   const i1 = toDate ? Math.max(1, _onOrBefore(al.dates, toDate)) : al.dates.length - 1, i0 = Math.min(i1 - 1, periodStart(al.dates, period, i1));
   // one continuous run from the earliest common date, then the requested window is cut out of it
@@ -2301,22 +2335,24 @@ async function runModel(model, period, toDate, opts = {}) {
 }
 /* Several models on ONE common window (side-by-side comparison report). Every model and the benchmark run on the
    same aligned dates, so the first date is set by the latest-starting ticker across all of them. */
-async function runModels(models, period, benchStr) {
+/* opts.basis: 'today' | 'dated' (see BASIS_LABEL), the same for every model. runs[].m is always the saved model. */
+async function runModels(saved, period, benchStr, opts = {}) {
+  const models = saved.map(m => onBasis(m, opts.basis));
   const bench = parseBlend(benchStr || (models[0] && models[0].benchmark) || 'SPY');
   const all = [...new Set([...models.flatMap(tickersOf), ...bench.map(b => b.t)])];
-  const al = await alignSeries(all, proxiesOf(models), { gross: benchGross(bench, models), live: liveTickers(models, bench) });
+  const al = await alignSeries(all, proxiesOf(models), { gross: benchGross(bench, models), live: liveTickers(models, bench), basis: opts.basis });
   if (al.dates.length < 3) return { error: 'Not enough common price history yet for these models.', al };
   const i1 = al.dates.length - 1, i0 = Math.min(i1 - 1, periodStart(al.dates, period, i1));
   const bg = {}; bench.forEach(b => bg[b.t] = (bg[b.t] || 0) + b.w);
   const bb = sliceBT(backtest(bg, al, 0, i1, 'M'), i0);
   const { rf, src } = await riskFree(al, i0, i1);
-  const runs = models.map(m => { const bt = sliceBT(applyFee(backtest(scheduleOf(m), al, 0, i1, m.rebalance || 'Q'), m.fee, m.feeFreq, m.feeAccrue), i0); return { m, bt, sp: perfStats(bt, bb, rf), cal: calendarYears(bt) }; });
+  const runs = models.map((m, k) => { const bt = sliceBT(applyFee(backtest(scheduleOf(m), al, 0, i1, m.rebalance || 'Q'), m.fee, m.feeFreq, m.feeAccrue), i0); return { m: saved[k], bt, sp: perfStats(bt, bb, rf), cal: calendarYears(bt) }; });
   return { runs, bb, sb: perfStats(bb, null, rf), calB: calendarYears(bb), bench, al, i0, i1, rf, rfSrc: src, full: periodFull(al.dates, period, i1) };
 }
 /* Holdings side by side. lists = [[{t,w}...], ...] (weights in %, any total). Returns one row per ticker with each
    list's weight (normalized to 100), the change vs the base list, and a status vs base; plus overlap/turnover per list. */
-function cmpHoldings(lists, base = 0) {
-  const norm = l => { const g = {}; (l || []).filter(h => h.t && +h.w > 0).forEach(h => g[h.t] = (g[h.t] || 0) + +h.w); const s = Object.values(g).reduce((a, b) => a + b, 0) || 1; Object.keys(g).forEach(k => g[k] = g[k] / s * 100); return g; };
+function cmpHoldings(lists, base = 0, asIs = false) {   // asIs: weights are already % of the whole model; don't rescale them to 100
+  const norm = l => { const g = {}; (l || []).filter(h => h.t && +h.w > 0).forEach(h => g[h.t] = (g[h.t] || 0) + +h.w); const s = asIs ? 100 : Object.values(g).reduce((a, b) => a + b, 0) || 1; Object.keys(g).forEach(k => g[k] = g[k] / s * 100); return g; };
   const W = lists.map(norm), B = W[base] || {};
   const keys = [...new Set(W.flatMap(Object.keys))];
   const rows = keys.map(t => {
@@ -4171,19 +4207,21 @@ async function vCompare() {
   <h3 style="margin:14px 0 2px">2. Compare it with</h3><p class="small muted" style="margin:0 0 6px">The new or proposed models. Tap as many as you want; they show in the order you tap them.</p>
   <div class="row">${pick.filter(m => m.id !== sel[0]).map(m => `<span class="chip ${sel.includes(m.id) ? 'on' : ''}" data-id="${m.id}">${sel.includes(m.id) ? '✓ ' : ''}${esc(m.name)}</span>`).join('')}</div>
   ${models.length > 1 ? `<p class="notice" id="cSay" style="margin:12px 0 0">Showing the move from <b>${esc(models[0].name)}</b> (control) to ${models.slice(1).map(m => `<b>${esc(m.name)}</b>`).join(', ')}. Buys are what ${models.length > 2 ? 'each compared model' : 'the compared model'} holds more of than the control; sells are what it holds less of.</p>` : ''}
-  <div class="seg" id="cPer" style="margin-top:12px">${PERIODS.map(([l]) => `<button class="${l === per ? 'on' : ''}">${l}</button>`).join('')}</div></div>
+  <div class="seg" id="cPer" style="margin-top:12px">${PERIODS.map(([l]) => `<button class="${l === per ? 'on' : ''}">${l}</button>`).join('')}</div>
+  ${hasPast(models) ? `<h3 style="margin:14px 0 4px">Back-test uses</h3><div class="seg" id="cBasis">${Object.entries(BASIS_LABEL).map(([k, l]) => `<button data-b="${k}" class="${k === CMPBASIS.get() ? 'on' : ''}">${l}</button>`).join('')}</div><p class="tiny muted" style="margin:6px 0 0">Today's weights: judges the change itself, holdings against holdings. Past allocations: shows each model's own history, switching on the day it changed.</p>` : ''}</div>
   <div class="card chartcard"><div id="cLeg"></div><div id="cChart" style="height:360px"></div></div><div class="card"><div class="tbl-wrap" id="cTbl"></div></div><div id="cLive"></div>`;
   if ($('#cCtl')) $('#cCtl').onchange = e => { CMPSEL.control(e.target.value); vCompare(); };
   $('#cSwap').onclick = () => { CMPSEL.swap(); vCompare(); };
   $$('#cPick .chip[data-id]').forEach(c => c.onclick = () => { CMPSEL.toggle(c.dataset.id); vCompare(); });
   $$('#cPer button').forEach(b => b.onclick = () => { LS.set('dmwp:mper', b.textContent); vCompare(); });
+  $$('#cBasis button').forEach(b => b.onclick = () => { CMPBASIS.set(b.dataset.b); vCompare(); });
   $('#cRep').onclick = e => { if (models.length < 2) { e.preventDefault(); toast('Pick at least one model to compare with the control'); } };
   if (!models.length) { cmpLive($('#cLive'), []); return; }
   // common window: run all tickers together so every model starts on the same day
   // the same engine as the model page, the what-if table and the comparison report: one continuous run per model with
   // its own schedule, rebalancing and advisory fee, cut to the period (Dec 2026: this chart ran gross of fees from the
   // window start, so a 100/0 model YTD read 11.06% here and 9.95% everywhere else)
-  const RM = await runModels(models, perVal(per));
+  const RM = await runModels(models, perVal(per), undefined, { basis: CMPBASIS.get() });
   if (my !== vCompare.seq || !$('#cTbl')) return;
   if (RM.error) { $('#cTbl').innerHTML = `<p class="muted">${esc(RM.error)}</p>`; return; }
   const al = RM.al, i0 = RM.i0;
@@ -4198,7 +4236,7 @@ async function vCompare() {
   const dC = (a, b, dir, pct = true) => isNum(a) && isNum(b) ? `<td class="${cls((a - b) * dir)}">${fmt.pp((a - b) * (pct ? 100 : 1), 2)}${pct ? ' pp' : ''}</td>` : '<td>—</td>';
   $('#cTbl').innerHTML = `<table class="t"><tr><th class="l">Model</th><th>Total</th><th>Annualized</th><th>Volatility</th><th>Sharpe</th><th>Max DD</th></tr>${res.map((r, k) => `<tr><td class="txt">${esc(r.m.name)}${k ? '' : ' ' + CTL_TAG}</td><td class="${cls(r.s.R)}">${fmt.pct(r.s.R)}</td><td>${isNum(r.s.ann) ? fmt.pct(r.s.ann) : '<span class="muted">n/a (under 1 yr)</span>'}</td><td>${fmt.pct(r.s.vol, 2, false)}</td><td>${fmt.x(r.s.sharpe)}</td><td class="down">${fmt.pct(r.s.mdd)}</td></tr>`).join('')}
   ${res.slice(1).map(r => `<tr class="tot"><td class="txt">${res.length > 2 ? esc(r.m.name) + ': change' : 'Change'} vs control</td>${dC(r.s.R, c0.R, 1)}${dC(r.s.ann, c0.ann, 1)}${dC(r.s.vol, c0.vol, -1)}${dC(r.s.sharpe, c0.sharpe, 1, false)}${dC(r.s.mdd, c0.mdd, 1)}</tr>`).join('')}</table>
-  <p class="tiny muted">All models start ${esc(al.dates[i0])}${al.limiter && i0 === 0 ? ` (limited by ${esc(al.limiter)})` : ''}. Hypothetical back-test, after each model's advisory fee. Changes are the compared model minus the control; green is better, red is worse.</p>`;
+  <p class="tiny muted">All models start ${esc(al.dates[i0])}${al.limiter && i0 === 0 ? ` (limited by ${esc(al.limiter)})` : ''}. Hypothetical back-test${hasPast(models) ? ` on ${BASIS_LABEL[CMPBASIS.get()].toLowerCase()}` : ''}, after each model's advisory fee. Changes are the compared model minus the control; green is better, red is worse.</p>`;
   cmpLive($('#cLive'), models);
 }
 
@@ -4231,7 +4269,9 @@ async function vTest(id) {
     if (need.length) return loadPanel(out, [...new Set(need)], go);
     out.innerHTML = '<p class="muted">Calculating…</p>';
     const pr = perVal(LS.get('dmwp:tper', '5Y'));
-    const R = await runSet([m, P], bench, pr);
+    // both sides on the weights shown: this page judges the change itself, so the current side must not switch back to
+    // allocations the model held in the past
+    const R = await runSet([onBasis(m, 'today'), P], bench, pr);
     if (R.error) { out.innerHTML = `<p class="muted">${esc(R.error)}</p>`; return; }
     const [c, p] = R.res;
     const rows = [['Total return', 'R', 'pct'], ['Annualized return', 'ann', 'pct'], ['Volatility', 'vol', 'pct', 1], [`Sharpe (rf: ${R.rfSrc})`, 'sharpe', 'x'], ['Max drawdown', 'mdd', 'pct'], ['Beta vs benchmark', 'beta', 'x', 1], ['Upside capture', 'upCap', 'cap'], ['Downside capture', 'dnCap', 'cap', 1], ['Tracking error', 'te', 'pct', 1], ['Information ratio', 'ir', 'x']];
@@ -4435,7 +4475,7 @@ async function reportAboutHTML(tickers, o = {}) {
   const fixes = [...new Set(tickers)].filter(t => fx[t] && fx[t].length).map(t => `${t}: ${fx[t].join('; ')}`);   // every correction (audit L3: only the last 3 were listed)
   const P = (h, b) => `<p class="small" style="line-height:1.5;margin:6px 0"><b>${h}.</b> ${b}</p>`;
   return P('About this report', 'Made with Research Terminal, a personal research tool, using sources believed to be accurate but not guaranteed. For personal research. Not for redistribution.')
-    + P('Hypothetical performance', 'All returns, risk figures, stress tests and charts are hypothetical back-tests: each model is run at its stated weights using the funds\' historical total returns. The results are computed with hindsight, do not reflect actual trading, cash flows, taxes or transaction costs, and the models did not exist in their current form for most or all of the period shown. Under the SEC Marketing Rule (206(4)-1), hypothetical performance may only be shown to audiences with the resources to understand its risks and limitations, with these disclosures. Past performance, actual or hypothetical, does not guarantee future results.')
+    + P('Hypothetical performance', 'All returns, risk figures, stress tests and charts are hypothetical back-tests: each model is run at ' + (o.past ? 'the allocation recorded for each date, which can differ from the holdings listed,' : 'its stated weights') + ' using the funds\' historical total returns. The results are computed with hindsight, do not reflect actual trading, cash flows, taxes or transaction costs, and the models did not exist in their current form for most or all of the period shown. Under the SEC Marketing Rule (206(4)-1), hypothetical performance may only be shown to audiences with the resources to understand its risks and limitations, with these disclosures. Past performance, actual or hypothetical, does not guarantee future results.')
     + (o.bench ? P('Benchmark', esc(o.bench)) : '')
     + (o.fee ? P('Advisory fee', esc(o.fee)) : '')
     + (o.standins ? P('Stand-in funds', esc(o.standins)) : '')
@@ -4630,12 +4670,13 @@ async function vReport(id) {
   if (/^ask\//.test(id)) return vAskReport(id.slice(4));   // report from an Ask-about-this-page conversation (pageask.js)
   const m = WS.models.find(x => x.id === id); if (!m) return nav('#/models');
   const cfg = LS.get('dmwp:report', {}); cfg.order = cfg.order && cfg.order.length === REPORT_SECTIONS.length ? cfg.order : REPORT_SECTIONS.map(s => s[0]); cfg.on = cfg.on || Object.fromEntries(REPORT_SECTIONS.map(s => [s[0], true]));
-  cfg.prepared = cfg.prepared ?? ''; cfg.disc = cfg.disc ?? DEFAULT_DISC; cfg.accent = cfg.accent || '#D4AF37'; cfg.per = cfg.per || '5Y';
+  cfg.prepared = cfg.prepared ?? ''; cfg.disc = cfg.disc ?? DEFAULT_DISC; cfg.accent = cfg.accent || '#D4AF37'; cfg.per = cfg.per || '5Y'; cfg.basis = cfg.basis === 'today' ? 'today' : 'dated';   // a model's own report shows its history unless told otherwise
   const save = () => LS.set('dmwp:report', cfg);
   main().innerHTML = `<div class="noprint"><a class="small muted" href="#/models/${id}">← ${esc(m.name)}</a><h1 style="margin:4px 0 10px">Report builder</h1>
     <div class="card"><div class="grid g3">
       <label class="small muted">Prepared by<br><input class="in" id="rPrep" value="${esc(cfg.prepared)}" style="width:100%"></label>
       <label class="small muted">Prepared for (optional)<br><input class="in" id="rFor" value="${esc(cfg.for || '')}" style="width:100%"></label>
+      ${hasPast([m]) ? basisSelect('rBasis', cfg.basis) : ''}
       <div class="row" style="align-items:flex-end"><label class="small muted">Period<br><select class="in" id="rPer">${PERIODS.map(([l]) => `<option ${l === cfg.per ? 'selected' : ''}>${l}</option>`).join('')}</select></label><label class="small muted">Accent ${swatch('rAccent', cfg.accent, 'Accent color')}</label><button class="btn pri" id="rPrint">Print / Save PDF</button></div></div>
     <h3 style="margin-top:12px">Pages &amp; order</h3><div id="rSecs"></div>
     <details style="margin-top:8px"><summary class="small">Disclosures text</summary><textarea class="in" id="rDisc" rows="6" style="font-family:var(--sans)">${esc(discText(cfg.disc))}</textarea></details></div></div>
@@ -4646,7 +4687,8 @@ async function vReport(id) {
     $$('#rSecs [data-dn]').forEach(b => b.onclick = () => { const i = +b.dataset.dn; [cfg.order[i + 1], cfg.order[i]] = [cfg.order[i], cfg.order[i + 1]]; save(); secs(); build(); }); };
   $('#rPrep').oninput = e => { cfg.prepared = e.target.value; save(); $$('.rPrepOut').forEach(x => x.textContent = cfg.prepared); };
   $('#rFor').oninput = e => { cfg.for = e.target.value; save(); $$('.rForOut').forEach(x => x.textContent = cfg.for ? 'Prepared for ' + cfg.for : ''); };
-  $('#rDisc').oninput = e => { cfg.disc = e.target.value; save(); const d = $('#rDiscOut'); if (d) d.textContent = discText(cfg.disc); };
+  $('#rDisc').oninput = e => { cfg.disc = e.target.value; save(); const d = $('#rDiscOut'); if (d) d.textContent = basisDisc(discText(cfg.disc), cfg.basis === 'dated' && hasPast([m])); };
+  if ($('#rBasis')) $('#rBasis').onchange = e => { cfg.basis = e.target.value; save(); build(); };
   $('#rPer').onchange = e => { cfg.per = e.target.value; save(); build(); };
   $('.noprint input[type=color]').oninput = e => { cfg.accent = e.target.value; e.target.parentElement.style.background = cfg.accent; save(); build(); };
   $('#rPrint').onclick = reportPrint;
@@ -4655,13 +4697,16 @@ async function vReport(id) {
   let charts = [];
   const build = async () => {
     const doc = $('#rDoc'); doc.innerHTML = '<p class="muted">Building report…</p>';
-    const r = await runModel(m, perVal(cfg.per));
+    const r = await runModel(m, perVal(cfg.per), undefined, { basis: cfg.basis });
     if (r.error) { doc.innerHTML = `<p class="muted">${esc(r.error)}</p>`; return; }
+    const ch = datedChanges(m, r.bt.dates[0]), past = cfg.basis === 'dated' && !!ch, o = ch ? await runModel(m, perVal(cfg.per), undefined, { basis: cfg.basis === 'today' ? 'dated' : 'today' }) : null;
+    const sameWin = o && !o.error && o.bt.dates[0] === r.bt.dates[0] && o.bt.dates[o.bt.dates.length - 1] === r.bt.dates[r.bt.dates.length - 1];
+    const bnote = basisBox(cfg.basis, [{ name: m.name, ch, R: r.sp.R, alt: sameWin ? o.sp.R : null }], cfg.accent);
     const E = await exposures(m.holdings), EB = await exposures(r.bench.map(b => ({ t: b.t, w: b.w })));
     const k = riskStats(r.bt, r.bb, r.rf), init = +m.initial || 10000, A = cfg.accent;
     const srcNote = cfg.on.disc ? await dataSourcesNote([...allTickersDeep(m), ...r.bench.map(b => b.t)]) : '';
     const bM = r.bench.length === 1 && String(r.bench[0].t).startsWith('@') ? modelByRef(r.bench[0].t) : null;
-    const aboutH = cfg.on.disc ? await reportAboutHTML([...allTickersDeep(m), ...r.bench.map(b => b.t)], {
+    const aboutH = cfg.on.disc ? await reportAboutHTML([...allTickersDeep(m), ...r.bench.map(b => b.t)], { past,
       bench: bM ? `${bM.name} = ${(bM.holdings || []).filter(h => +h.w > 0).map(h => `${h.t} ${+(+h.w).toFixed(2)}%`).join(', ')} (a model; no advisory fee${+bM.fee ? `: the ${(+bM.fee).toFixed(2)}% fee set on that model is not charged when it is used as a benchmark` : ''}).` : `${r.bench.map(b => b.t + (r.bench.length > 1 ? ' ' + b.w + '%' : '')).join(', ')} (no advisory fee).`,
       standins: standinText([{ name: m.name, bt: r.bt }], r.al, allTickersDeep(m)),
       fee: +m.fee ? `${(+m.fee).toFixed(2)}% a year, ${({ D: 'accrued daily', M: 'billed monthly in arrears', Q: 'billed quarterly in arrears', QA: 'billed quarterly in advance', A: 'billed annually in arrears' })[m.feeFreq || FEE_DEFAULT]}; returns are shown after this fee.${feeWindowNote(r.bt, m.fee)}` : 'No advisory fee is deducted; returns are after fund expenses only.' }) : '';
@@ -4673,7 +4718,7 @@ async function vReport(id) {
     const calPart = y => y === String(new Date().getFullYear()) ? (cd0.slice(0, 4) === y && cd0.slice(5) > '01-07' ? ` (${mdy(cd0)} on)` : ' YTD')
       : cd0.slice(0, 4) === y && cd0.slice(5) > '01-07' ? ` (${mdy(cd0)}–Dec 31)` : cd1.slice(0, 4) === y && cd1.slice(5) < '12-24' ? ` (to ${mdy(cd1)})` : '';
     const calNote = yrs.some(y => calPart(y) && !/YTD/.test(calPart(y))) ? '<p class="tiny muted">A year in brackets is only partly inside the report period.</p>' : '';
-    const st = cfg.on.stress ? await stressTable([{ targets: scheduleOf(m), rebalance: m.rebalance, fee: m.fee, feeFreq: m.feeFreq }, { targets: Object.fromEntries(r.bench.map(b => [b.t, b.w])), rebalance: 'M' }], r.al) : [];
+    const st = cfg.on.stress ? await stressTable([{ targets: tgOf(m.holdings), rebalance: m.rebalance, fee: m.fee, feeFreq: m.feeFreq }, { targets: Object.fromEntries(r.bench.map(b => [b.t, b.w])), rebalance: 'M' }], r.al) : [];
     const lt = cfg.on.top ? await (async () => { const box = document.createElement('div'); await holdingsMatrix(m, box); return (box._rows || []).slice(0, 15); })() : [];
     const S = {
       stats: () => sec('Key statistics', `<div class="kv">${[['Period', `${r.bt.dates[0]} – ${r.bt.dates[r.bt.dates.length - 1]}`], ['Total return', fmt.pct(r.sp.R)], ['Annualized return', fmt.pct(r.sp.ann)], ['Benchmark annualized', fmt.pct(r.sb.ann)], ['Volatility', fmt.pct(r.sp.vol, 2, false)], ['Sharpe ratio', fmt.x(r.sp.sharpe)], ['Max drawdown', fmt.pct(r.sp.mdd)], ['Beta', fmt.x(k.beta)], ['Weighted expense ratio', isNum(wavg(E, 'er', 'erCov')) ? wavg(E, 'er', 'erCov').toFixed(3) + '%' : '—'], ['Advisory fee', m.fee ? (+m.fee).toFixed(2) + '%' : 'not deducted'], ['Rebalancing', ({ M: 'Monthly', Q: 'Quarterly', A: 'Annually', N: 'None' })[m.rebalance || 'Q']], ['Benchmark', esc(m.benchmark)]].map(([a, b]) => `<div>${a}<b>${b}</b></div>`).join('')}</div>`),
@@ -4692,11 +4737,11 @@ async function vReport(id) {
         return sec('Historical stress tests', `<table class="t"><tr><th class="l">Scenario</th><th class="l">Dates</th><th>Model</th><th>Benchmark</th><th>Weight on stand-ins</th></tr>${rows.map(s => { const sw = used(s).reduce((a, x) => a + W[x.t], 0); return `<tr><td class="txt l">${esc(s.name)}</td><td class="txt l small">${s.a} – ${s.b}</td><td>${fmt.pct(s.res[0].R, 1)}${sw > 0.25 ? '†' : ''}</td><td>${fmt.pct(s.res[1].R, 1)}</td><td class="small">${sw > 0 ? fmt.w(sw * 100, 0) : '0%'}</td></tr>`; }).join('')}</table>
           <p class="tiny muted">Back-tested at the model's current target weights; the model did not exist then and these are not actual results. ${allU.length ? `Holdings that did not exist yet use a stand-in fund's returns until their first trading day: ${allU.map(x => `${esc(x.t)} → ${esc(x.proxy)} (until ${esc(x.until)})`).join(', ')}. † = more than 25% of the model on stand-ins, so the result says more about the stand-ins than the actual funds.` : 'No stand-ins were needed: every holding traded through every scenario shown.'}</p>`);
       },
-      disc: () => sec('Important disclosures', `<p id="rDiscOut" class="small" style="white-space:pre-wrap;line-height:1.5">${esc(discText(cfg.disc))}</p>${aboutH}<p class="small" style="line-height:1.5">${esc(srcNote)}</p>`),
+      disc: () => sec('Important disclosures', `<p id="rDiscOut" class="small" style="white-space:pre-wrap;line-height:1.5">${esc(basisDisc(discText(cfg.disc), past))}</p>${aboutH}<p class="small" style="line-height:1.5">${esc(srcNote)}</p>`),
     };
     doc.innerHTML = `<div class="rhead" style="background:#00205B;color:#fff;padding:18px 22px;border-bottom:4px solid ${A}"><div style="font-family:var(--serif);font-size:26px">Research Terminal</div></div>
       <div class="rbanner">${REPORT_BANNER}</div><div style="padding:16px 22px"><div class="row between"><div><div class="small muted">Model portfolio report</div><h1 style="margin:2px 0">${esc(m.name)}</h1><div class="small rForOut">${cfg.for ? 'Prepared for ' + esc(cfg.for) : ''}</div></div><div class="small" style="text-align:right">Prepared by <b class="rPrepOut">${esc(cfg.prepared)}</b><br>${new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })}</div></div>
-      ${cfg.order.filter(x => cfg.on[x]).map(x => S[x]()).join('')}</div>`;
+      ${bnote}${cfg.order.filter(x => cfg.on[x]).map(x => S[x]()).join('')}</div>`;
     const rdoc = document.querySelector('.report'); if (rdoc) rdoc._charts = [];
     if (cfg.on.growth && $('#rG')) (rdoc._charts[0] = new Chart($('#rG'))).set({ fixed: true, log: true, bg: '#FFFFFF', x: r.bt.dates, series: [{ name: m.name, y: r.bt.val.map(v => v * init), type: 'line', color: '#00205B' }, { name: 'Benchmark', y: r.bb.val.map(v => v * init), type: 'line', color: A }], yfmt: usdK });
   };
@@ -6469,6 +6514,13 @@ const CMPSEL = {
   toggle(id) { const [c, ...r] = CMPSEL.ids(); if (id === c) return; CMPSEL.set([c, ...(r.includes(id) ? r.filter(x => x !== id) : [...r, id])]); },
   swap() { const [c, d, ...r] = CMPSEL.ids(); if (d) CMPSEL.set([d, c, ...r]); },
 };
+/* which weights the comparison runs on: one choice for every model, shared by Compare models and Click Report */
+const CMPBASIS = { get: () => LS.get('dmwp:cmpbasis', 'today') === 'dated' ? 'dated' : 'today', set: b => LS.set('dmwp:cmpbasis', b) };
+const hasPast = ms => ms.some(m => (m.versions || []).length > 1);
+const basisSelect = (id, cur) => `<label class="small muted">Back-test uses<br><select class="in" id="${id}" style="width:100%">${Object.entries(BASIS_LABEL).map(([k, l]) => `<option value="${k}" ${k === cur ? 'selected' : ''}>${l}${k === 'today' ? ' for the whole period' : ', switching on each change date'}</option>`).join('')}</select></label>`;
+const basisBox = (basis, items, A) => `<div class="basisnote" style="margin:12px 0;padding:8px 12px;background:${items.some(x => x.ch) ? '#FFF6DB' : '#F4F6F9'};border-left:3px solid ${A || '#D4AF37'};border-radius:4px;color:#1B2433;font-size:12px;line-height:1.45"><b>How the back-test is calculated: ${items.some(x => x.ch) ? BASIS_LABEL[basis].toLowerCase() : BASIS_LABEL.today.toLowerCase()}.</b> ${esc(basisText(basis, items))}</div>`;
+/* in "past allocations" mode the standard wording "at the model weights shown" would be untrue */
+const basisDisc = (txt, past) => past ? String(txt).replace('held at the model weights shown', 'held at the allocation recorded for each date (which can differ from the weights shown)') : txt;
 const CTL_TAG = '<span class="ctl">Control</span>';
 const cmpNames = ms => ms.length < 2 ? (ms[0] || {}).name || '' : ms[0].name + ' → ' + ms.slice(1).map(m => m.name).join(', ');
 /* Trades that turn the control into the compared model (funds the model holds directly; stocks inside funds aren't traded) */
@@ -6492,6 +6544,7 @@ async function vCmpReport() {
       <label class="small muted">Control (current model)<br><select class="in" id="qBase" style="width:100%">${all.map((m, i) => `<option value="${m.id}" ${i ? '' : 'selected'}>${esc(m.name)}</option>`).join('')}</select></label>
       <label class="small muted">Benchmark (blank = the control's)<br><input class="in" id="qBench" value="${esc(cfg.bench || '')}" placeholder="${esc(baseM().benchmark || 'SPY')}" style="width:100%;text-transform:uppercase"></label>
       <div class="row" style="align-items:flex-end"><label class="small muted">Period<br><select class="in" id="qPer">${PERIODS.map(([l]) => `<option ${l === cfg.per ? 'selected' : ''}>${l}</option>`).join('')}</select></label><label class="small muted">Look-through rows<br><input class="in" id="qTop" type="number" min="5" max="200" value="${cfg.topN}" style="width:80px"></label></div>
+      ${hasPast(all) ? basisSelect('qBasis', CMPBASIS.get()) : ''}
       <div class="row" style="align-items:flex-end"><label class="small muted">Accent ${swatch('qAccent', cfg.accent, 'Accent color')}</label><button class="btn pri" id="qPrint">Print / Save PDF</button></div></div>
     <p class="tiny muted" style="margin:8px 0 0">${CTL_TAG} ${esc(cmpNames(all))}. Every change is measured from the control. Change the selection on Compare models.</p>
     <h3 style="margin-top:12px">Pages &amp; order</h3><div id="qSecs"></div>
@@ -6503,7 +6556,8 @@ async function vCmpReport() {
     $$('#qSecs [data-dn]').forEach(b => b.onclick = () => { const i = +b.dataset.dn; [cfg.order[i + 1], cfg.order[i]] = [cfg.order[i], cfg.order[i + 1]]; save(); secs(); build(); }); };
   $('#qPrep').oninput = e => { cfg.prepared = e.target.value; save(); $$('.qPrepOut').forEach(x => x.textContent = cfg.prepared); };
   $('#qFor').oninput = e => { cfg.for = e.target.value; save(); $$('.qForOut').forEach(x => x.textContent = cfg.for ? 'Prepared for ' + cfg.for : ''); };
-  $('#qDisc').oninput = e => { cfg.disc = e.target.value; save(); const d = $('#qDiscOut'); if (d) d.textContent = discText(cfg.disc); };
+  $('#qDisc').oninput = e => { cfg.disc = e.target.value; save(); const d = $('#qDiscOut'); if (d) d.textContent = basisDisc(discText(cfg.disc), CMPBASIS.get() === 'dated' && hasPast(all)); };
+  if ($('#qBasis')) $('#qBasis').onchange = e => { CMPBASIS.set(e.target.value); build(); };
   $('#qPer').onchange = e => { cfg.per = e.target.value; save(); build(); };
   $('#qBase').onchange = e => { CMPSEL.control(e.target.value); vCmpReport(); };
   $('#qBench').onchange = e => { cfg.bench = e.target.value.trim().toUpperCase(); e.target.value = cfg.bench; save(); build(); };
@@ -6525,21 +6579,31 @@ async function cmpBuild(doc, ms, cfg, opts = {}) {
   const live = !!opts.live, alive = opts.alive || (() => doc.isConnected), idp = live ? 'cl' : 'q';
   doc.innerHTML = `<p class="muted" style="padding:16px">${live ? 'Calculating…' : 'Building report…'}</p>`;
   const A = cfg.accent || '#D4AF37', init = 10000, on = k => !!cfg.on[k] && !(live && k === 'disc');
-  const R = await runModels(ms, String(cfg.per).startsWith('from:') ? cfg.per : perVal(cfg.per), opts.bench);
+  const basis = CMPBASIS.get(), perV = String(cfg.per).startsWith('from:') ? cfg.per : perVal(cfg.per);
+  const R = await runModels(ms, perV, opts.bench, { basis });
   if (!alive()) return;
   if (R.error) { doc.innerHTML = `<p class="muted" style="padding:16px">${esc(R.error)}</p>`; return; }
   const runs = R.runs, n = runs.length, two = n === 2;
+  // every report says which weights it ran on and, for a model that changed, what the other way gives (same dates only)
+  const chg = ms.map(m => datedChanges(m, R.bb.dates[0])), past = basis === 'dated' && chg.some(Boolean);
+  const O = chg.some(Boolean) ? await runModels(ms, perV, opts.bench, { basis: basis === 'today' ? 'dated' : 'today' }) : null;
+  if (!alive()) return;
+  const sameWin = O && !O.error && O.bb.dates[0] === R.bb.dates[0] && O.bb.dates[O.bb.dates.length - 1] === R.bb.dates[R.bb.dates.length - 1];
+  const BI = runs.map((r, k) => ({ name: r.m.name, ch: chg[k], R: r.sp.R, alt: sameWin ? O.runs[k].sp.R : null }));
+  R.basis = basis;
   const col = runs.map((r, k) => mColor('m:' + r.m.id, MC_PAL[k % MC_PAL.length]));
   const K = runs.map(r => riskStats(r.bt, R.bb, R.rf)), KB = riskStats(R.bb, R.bb, R.rf);
   const E = await Promise.all(runs.map(r => exposures(r.m.holdings))), EB = await exposures(R.bench.map(b => ({ t: b.t, w: b.w })));
   const LT = on('top') || on('glance') || on('chars') || on('intersect') ? await Promise.all(runs.map(async r => { const box = document.createElement('div'); await holdingsMatrix(r.m, box); return box._rows || []; })) : runs.map(() => []);
-  const st = on('stress') ? await stressTable([...runs.map(r => ({ targets: scheduleOf(r.m), rebalance: r.m.rebalance, fee: r.m.fee, feeFreq: r.m.feeFreq })), { targets: Object.fromEntries(R.bench.map(b => [b.t, b.w])), rebalance: 'M' }], R.al) : [];
+  const st = on('stress') ? await stressTable([...runs.map(r => ({ targets: tgOf(r.m.holdings), rebalance: r.m.rebalance, fee: r.m.fee, feeFreq: r.m.feeFreq })), { targets: Object.fromEntries(R.bench.map(b => [b.t, b.w])), rebalance: 'M' }], R.al) : [];
   if (!alive()) return;
   const srcNote = on('disc') ? await dataSourcesNote([...new Set([...runs.flatMap(r => allTickersDeep(r.m)), ...R.bench.map(b => b.t)])]) : '';
   if (!alive()) return;
   const H = cmpHoldings(runs.map(r => r.m.holdings), 0);
   const ltNames = {}; LT.forEach(rows => rows.forEach(x => { const k = x.tk || x.nm; if (k && !ltNames[k]) ltNames[k] = x.nm; }));
-  const HL = cmpHoldings(LT.map(rows => rows.map(x => ({ t: x.tk || x.nm, w: x.tot * 100 }))), 0);
+  // look-through weights are shares of the whole model (cash and unreported holdings included), as in the single-model
+  // report: rescaling them to 100% hid the cash (AAPL 3.83% here, 3.81% there). Only the overlap figure is per 100% of stocks.
+  const LL = LT.map(rows => rows.map(x => ({ t: x.tk || x.nm, w: x.tot * 100 }))), HL = cmpHoldings(LL, 0, true), HLn = cmpHoldings(LL, 0);
   const bName = R.bench.map(b => b.t + (R.bench.length > 1 ? ' ' + b.w : '')).join(', ');
   // what the benchmark actually is (a model reference like "@Equity benchmark" is spelled out with its holdings)
   const bModel = R.bench.length === 1 && String(R.bench[0].t).startsWith('@') ? modelByRef(R.bench[0].t) : null;
@@ -6548,7 +6612,7 @@ async function cmpBuild(doc, ms, cfg, opts = {}) {
   const yrsWin = (Date.parse(R.bb.dates[R.bb.dates.length - 1]) - Date.parse(R.bb.dates[0])) / 864e5 / 365.25;
   const FEE_TXT = { D: 'daily accrual', M: 'monthly in arrears', Q: 'quarterly in arrears', QA: 'quarterly in advance', A: 'annually in arrears' };
   const SPL = (R.al.spliced || []).filter(x => runs.some(r => (r.m.holdings || []).some(h => h.t === x.t)));
-  const aboutH = on('disc') ? await reportAboutHTML([...new Set([...runs.flatMap(r => allTickersDeep(r.m)), ...R.bench.map(b => b.t)])], {
+  const aboutH = on('disc') ? await reportAboutHTML([...new Set([...runs.flatMap(r => allTickersDeep(r.m)), ...R.bench.map(b => b.t)])], { past,
     bench: bDesc + '.',
     fee: runs.map(r => `${r.m.name}: ${+r.m.fee ? `${(+r.m.fee).toFixed(2)}% a year, ${({ D: 'accrued daily', M: 'billed monthly in arrears', Q: 'billed quarterly in arrears', QA: 'billed quarterly in advance', A: 'billed annually in arrears' })[r.m.feeFreq || FEE_DEFAULT]}${feeWindowNote(r.bt, r.m.fee, true)}` : 'none deducted'}`).join('; ') + '. Returns are shown after this fee. Fees taken on billing dates mean a period that is not a whole number of billing periods can carry more or less than a pro-rata fee.',
     standins: standinText(runs.map(r => ({ name: r.m.name, bt: r.bt })), R.al, [...new Set(runs.flatMap(r => allTickersDeep(r.m)))]) }) : '';
@@ -6635,7 +6699,7 @@ async function cmpBuild(doc, ms, cfg, opts = {}) {
   const dRet = runs.map(r => r.bt.r), dRetB = R.bb.r;
   const S = {
     glance: () => sec('glance', 'Changes at a glance', runs.slice(1).map((r, k) => {
-      const j = k + 1, s = H.sum[j], sl = HL.sum[j], b0 = runs[0];
+      const j = k + 1, s = H.sum[j], sl = HLn.sum[j], b0 = runs[0];
       const kv = [['Holdings', `${H.sum[0].n} → ${s.n}`], ['Holdings overlap', fmt.w(s.overlap, 1)], ['One-way turnover to switch', fmt.w(s.turnover, 1)], ['Look-through stock overlap', LT[0].length && LT[j].length ? fmt.w(sl.overlap, 1) : '—'],
         [isNum(r.sp.ann) && isNum(b0.sp.ann) ? 'Annualized return' : 'Total return', isNum(r.sp.ann) && isNum(b0.sp.ann) ? `<span class="${cls(r.sp.ann - b0.sp.ann)}">${dP(r.sp.ann - b0.sp.ann)} pp</span>` : `<span class="${cls(r.sp.R - b0.sp.R)}">${dP(r.sp.R - b0.sp.R)} pp</span>`], ['Volatility', `<span class="${cls(b0.sp.vol - r.sp.vol)}">${dP(r.sp.vol - b0.sp.vol)} pp</span>`], ['Sharpe ratio', `<span class="${cls(r.sp.sharpe - b0.sp.sharpe)}">${dX(r.sp.sharpe - b0.sp.sharpe)}</span>`], ['Max drawdown', `<span class="${cls(r.sp.mdd - b0.sp.mdd)}">${dP(r.sp.mdd - b0.sp.mdd)} pp</span>`],
         ['Expense ratio', isNum(erOf(E[j])) && isNum(erOf(E[0])) ? `<span class="${cls(erOf(E[0]) - erOf(E[j]))}">${fmt.pp(erOf(E[j]) - erOf(E[0]), 3)} pp</span>` : '—'], ['Stocks / bonds', `${fmt.w((E[0].asset.Stocks || 0) * 100, 0)} / ${fmt.w((E[0].asset.Bonds || 0) * 100, 0)} → ${fmt.w((E[j].asset.Stocks || 0) * 100, 0)} / ${fmt.w((E[j].asset.Bonds || 0) * 100, 0)}`]];
@@ -6776,13 +6840,13 @@ async function cmpBuild(doc, ms, cfg, opts = {}) {
         + (allUsed.length ? ` Holdings that did not exist yet are represented by a stand-in fund's returns until their own first trading day: ${allUsed.map(x => `${esc(x.t)} → ${esc(x.proxy)} (until ${esc(x.until)})`).join(', ')}. "Weight on stand-ins" is the share of each model (in column order) that is a stand-in during that scenario; † = more than 25%, so the result says more about the stand-ins than the actual funds.` : ' No stand-ins were needed: every holding traded through every scenario shown.');
       return sec('stress', 'Historical stress tests', body, note);
     },
-    disc: () => sec('disc', 'Important disclosures', `<p id="qDiscOut" class="small" style="white-space:pre-wrap;line-height:1.5">${esc(discText(cfg.disc))}</p>${aboutH}<p class="small" style="line-height:1.5">${esc(srcNote)}</p>`),
+    disc: () => sec('disc', 'Important disclosures', `<p id="qDiscOut" class="small" style="white-space:pre-wrap;line-height:1.5">${esc(basisDisc(discText(cfg.disc), past))}</p>${aboutH}<p class="small" style="line-height:1.5">${esc(srcNote)}</p>`),
   };
   const body = cfg.order.filter(on).map(k => S[k]()).join('');
-  doc.innerHTML = live ? body || '<p class="muted small">Turn on a section above.</p>'
+  doc.innerHTML = live ? basisBox(basis, BI, A) + (body || '<p class="muted small">Turn on a section above.</p>')
     : `<div class="rhead" style="background:#00205B;color:#fff;padding:18px 22px;border-bottom:4px solid ${A}"><div style="font-family:var(--serif);font-size:26px">Research Terminal</div></div>
     <div class="rbanner">${REPORT_BANNER}</div><div style="padding:16px 22px"><div class="row between"><div><div class="small muted">Model comparison report</div><h1 style="margin:2px 0">${esc(cmpNames(runs.map(r => r.m)))}</h1><div class="small">${CTL_TAG} <b>${esc(runs[0].m.name)}</b> is the current model. Every change is measured from it.</div><div class="small qForOut">${cfg.for ? 'Prepared for ' + esc(cfg.for) : ''}</div></div><div class="small" style="text-align:right">Prepared by <b class="qPrepOut">${esc(cfg.prepared)}</b><br>${new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })}<br><span class="muted">${esc(cfg.per)} · ${esc(R.bb.dates[0])} – ${esc(R.bb.dates[ND])}</span></div></div>
-    ${body}</div>`;
+    ${basisBox(basis, BI, A)}${body}</div>`;
   // charts
   doc._charts = [];
   const mk = (id, set) => { const el = doc.querySelector('#' + id); if (!el) return; const ch = new Chart(el); doc._charts.push(ch); ch.set(Object.assign({ fixed: !live, bg: '#FFFFFF' }, set)); };
@@ -6872,7 +6936,7 @@ async function cmpLive(box, sel) {
     const ms = last.runs.map(r => r.m), n = await ask('Name this comparison', cmpNames(ms) + ' · ' + new Date().toISOString().slice(0, 10)); if (!n) return;
     const keep = m => ({ id: m.id, name: m.name, holdings: JSON.parse(JSON.stringify(m.holdings)), benchmark: m.benchmark, rebalance: m.rebalance, fee: m.fee, feeFreq: m.feeFreq });
     const stats = last.runs.map(r => ({ R: r.sp.R, ann: r.sp.ann, vol: r.sp.vol, sharpe: r.sp.sharpe, mdd: r.sp.mdd, beta: r.sp.beta }));
-    const x = { id: uid(), name: n, at: new Date().toISOString(), asOf: last.bb.dates[last.bb.dates.length - 1], from: last.bb.dates[0], per: cfg.per, bench: benchStr(), models: ms.map(keep), stats, statsB: { R: last.sb.R, ann: last.sb.ann, vol: last.sb.vol, sharpe: last.sb.sharpe, mdd: last.sb.mdd }, note: '' };
+    const x = { id: uid(), name: n, at: new Date().toISOString(), asOf: last.bb.dates[last.bb.dates.length - 1], from: last.bb.dates[0], per: cfg.per, basis: last.basis, bench: benchStr(), models: ms.map(keep), stats, statsB: { R: last.sb.R, ann: last.sb.ann, vol: last.sb.vol, sharpe: last.sb.sharpe, mdd: last.sb.mdd }, note: '' };
     WS.cmpSnaps = WS.cmpSnaps || []; WS.cmpSnaps.push(x); saveWS(); toast('Saved — find it under Saved comparisons'); cmpLive(box, sel);
   };
   $$('#clSaved [data-del]').forEach(b => b.onclick = async () => { if (!(await sure('Delete this saved comparison?'))) return; WS.cmpSnaps = WS.cmpSnaps.filter(x => x.id !== b.dataset.del); saveWS(); cmpLive(box, sel); });
@@ -6883,7 +6947,7 @@ async function vCmpSnap(id) {
   const x = (WS.cmpSnaps || []).find(s => s.id === id); if (!x) { toast('That saved comparison is gone'); return nav('#/models/compare'); }
   const ms = x.models.map((m, k) => Object.assign({}, m, { id: 'snap' + k + '_' + (m.id || k), name: m.name + ' (as saved)' }));
   main().innerHTML = `<a class="small muted" href="#/models/compare">← Compare models</a><h1 style="margin:4px 0">${esc(x.name)}</h1>
-    <p class="small muted" style="margin:0 0 10px">Saved ${esc((x.at || '').slice(0, 10))} · numbers below are for ${esc(x.per)} (${esc(x.from)} – ${esc(x.asOf)}) · benchmark ${esc(x.bench)}</p>
+    <p class="small muted" style="margin:0 0 10px">Saved ${esc((x.at || '').slice(0, 10))} · numbers below are for ${esc(x.per)} (${esc(x.from)} – ${esc(x.asOf)}) · benchmark ${esc(x.bench)}${x.basis ? ` · back-test on ${esc(BASIS_LABEL[x.basis].toLowerCase())}` : ''}</p>
     <div class="card"><h2>Then: as saved</h2><div class="tbl-wrap"><table class="t"><tr><th class="l"></th>${x.models.map((m, k) => `<th>${esc(m.name)}${k ? '' : ' ' + CTL_TAG}</th>`).join('')}<th class="muted">Benchmark</th></tr>
       ${[['Total return', 'R', 1], ['Annualized return', 'ann', 1], ['Volatility', 'vol', 0], ['Sharpe ratio', 'sharpe', 2], ['Max drawdown', 'mdd', 1], ['Beta', 'beta', 2]].map(([l, k, f]) => `<tr><td class="txt l">${l}</td>${x.stats.map(s => `<td>${f === 2 ? fmt.x(s[k]) : fmt.pct(s[k], 2, !!f)}</td>`).join('')}<td class="muted">${x.statsB && k in x.statsB ? (f === 2 ? fmt.x(x.statsB[k]) : fmt.pct(x.statsB[k], 2, !!f)) : ''}</td></tr>`).join('')}</table></div>
       <label class="small muted" style="display:block;margin-top:8px">Notes<textarea class="in" id="snNote" rows="2" style="width:100%">${esc(x.note || '')}</textarea></label>
@@ -6991,7 +7055,7 @@ async function vTopStocks(id) {
     const rows = await topStockRows(m, rule()); if (my !== seq) return;
     if (!rows.length) { out.innerHTML = `<div class="card"><p class="muted">${st.mode === 'min' ? `No single stock is ${st.thr}% or more of ${esc(m.name)}.` : 'No stock holdings found.'}</p></div>`; return; }
     const minW = Math.min(...rows.map(x => x.tot)) * 100;
-    const r = await runModel(m, perVal(st.per)); if (my !== seq) return;
+    const r = await runModel(m, perVal(st.per), undefined, { basis: 'today' }); if (my !== seq) return;
     if (r.error) { out.innerHTML = `<div class="card"><p class="muted">${esc(r.error)}</p></div>`; return; }
     const D0 = r.bt.dates[0], DT = r.bt.dates[r.bt.dates.length - 1], dates = r.bt.dates, n = dates.length;
     out.innerHTML = `<p class="muted" style="padding:12px">Loading price and market-cap history for ${rows.length} stocks…</p>`;
@@ -7102,7 +7166,7 @@ async function vCheaper(id) {
     // every column before the advisory fee: the alternatives carry no advisory fee, so the current model must not either
     // (audit Dec 20, 2026: it was net of its 1% fee, so each alternative looked ~1%/yr better and the quarterly fee dips
     // inflated tracking error). Fund expense ratios stay in every column through the funds' own prices.
-    const run = await runModel({ ...m, fee: 0 }, perVal(st.per)); if (run.error) return say(esc(run.error));
+    const run = await runModel({ ...m, fee: 0 }, perVal(st.per), undefined, { basis: 'today' })   /* match what the model holds now, not a past allocation */; if (run.error) return say(esc(run.error));
     const dates = run.bt.dates, rT = run.bt.r;
     // ---- candidates ----
     const own = [...new Set(LT.flatMap(x => Object.keys(x.by || {}).map(l => String(l).split(' › ').pop())))];
@@ -13820,7 +13884,7 @@ function setupSearch() {
    A home-screen (Add to Home Screen) copy of the site keeps its own cached page and has no pull-to-refresh, so after a
    deploy it can keep showing the old version. build.py stamps BUILD into the page and writes version.json; when they
    differ the bar offers a reload with ?v=<build>, which forces a fresh copy of the page. */
-const BUILD = "2341eb8962";
+const BUILD = "78dfbd7915";
 const UPD = {
   shown: false, last: 0, latest: null,
   async check(force) {

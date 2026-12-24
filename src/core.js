@@ -1023,7 +1023,7 @@ async function alignSeries(tickers, proxies = {}, opts = {}) {
   const isGross = t => String(t).startsWith('@') && (opts.grossAll || (opts.gross && opts.gross.has(String(t).toUpperCase())));
   for (const t of tickers) {
     if (t === 'CASH') continue;
-    const s = isGross(t) ? await modelSeries(t, true) : await prices(t);
+    const s = String(t).startsWith('@') ? await modelSeries(t, !!isGross(t), opts.basis) : await prices(t);
     if (!s || !s.ac.length) { missing.push(t); continue; }
     const p = proxies[t] && proxies[t] !== t ? await prices(proxies[t]) : null;
     if (p && p.d[0] < s.d[0]) {
@@ -1162,6 +1162,38 @@ function scheduleOf(m) {
   if (m.versions && m.versions.length) return m.versions.slice().sort((a, b) => a.from < b.from ? -1 : 1).map(v => ({ from: v.from, tg: tgOf(v.holdings) }));
   return [{ from: '0000', tg: tgOf(m.holdings) }];
 }
+/* Which weights a back-test runs on (Dec 23, 2026):
+     'dated' = the allocation recorded for each date, switching on the day the model changed (the engine's default)
+     'today' = the model's current holdings for the whole period
+   A comparison has to use one of them for every model. a 100/0 model on its recorded history (FVAL until Dec 22) against a
+   new model with no history read as a 4.54-point gap between two models holding the same funds; like for like it is 0.08. */
+const BASIS_LABEL = { today: "Today's weights", dated: 'Past allocations' };
+const onBasis = (m, basis) => basis === 'today' && m.versions && m.versions.length ? { ...m, versions: [] } : m;
+/* recorded allocation changes that take effect after the window's first date, plus what was held at that date */
+function datedChanges(m, d0) {
+  const V = (m.versions || []).slice().sort((a, b) => a.from < b.from ? -1 : 1), ch = V.slice(1).filter(v => v.from > d0);
+  if (!ch.length) return null;
+  const was = V.filter(v => v.from <= d0).pop() || V[0], D = cmpHoldings([was.holdings, m.holdings], 0);
+  return { dates: ch.map(v => v.from), sold: D.rows.filter(r => r.st[1] === 'REMOVED').map(r => ({ t: r.t, w: r.w[0] })), added: D.rows.filter(r => r.st[1] === 'ADDED').map(r => ({ t: r.t, w: r.w[1] })) };
+}
+/* The disclosure printed on every report and comparison. items = [{name, ch: datedChanges(), R, alt}], alt = the total
+   return on the other basis. Plain text. */
+function basisText(basis, items) {
+  const many = items.length > 1, C = items.filter(x => x.ch), pc = x => (x >= 0 ? '+' : '−') + Math.abs(x * 100).toFixed(2) + '%';
+  const list = a => a.length < 2 ? a.join('') : a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1];
+  if (!C.length) return `${many ? 'Every model runs' : 'The model runs'} at ${many ? 'its' : 'its'} current weights for the whole period; no allocation changes are recorded inside it.`;
+  const hist = x => { const cut = (a, f) => list(a.length > 6 ? [...a.slice(0, 5).map(f), `${a.length - 5} more`] : a.map(f));
+    const s = x.ch.sold.length ? `held ${cut(x.ch.sold, h => `${h.t} ${h.w.toFixed(1)}%`)}, since removed` : '', a = x.ch.added.length ? `did not hold ${cut(x.ch.added, h => h.t)}` : '';
+    return `${x.name} changed on ${list(x.ch.dates)}; ${x.ch.dates.length > 1 ? 'at the start of the period' : 'before that'} it ${[s, a].filter(Boolean).join(', and ') || 'held the same funds at different weights'}.`; };
+  if (basis === 'today') return `${many ? 'Every model runs at its current weights for the whole period, so differences between models come only from their holdings, weights and fees.' : 'The model runs at its current weights for the whole period.'} `
+    + C.map(x => `${hist(x)}${isNum(x.alt) ? ` Following its past allocations, it returned ${pc(x.alt)} instead of ${pc(x.R)}.` : ''}`).join(' ')
+    + ' A current mix was chosen with this period already known, so its back-test has the benefit of hindsight.';
+  const still = items.filter(x => !x.ch);
+  return `${many ? 'Each model runs' : 'The model runs'} on the allocation recorded for each date and switches on the day it changed, so these returns do not all come from the holdings listed. `
+    + C.map(x => `${hist(x)}${isNum(x.alt) ? ` At today's weights for the whole period, it returned ${pc(x.alt)} instead of ${pc(x.R)}.` : ''}`).join(' ')
+    + (many && still.length ? ` ${list(still.map(x => x.name))} ${still.length > 1 ? 'have' : 'has'} no recorded changes and ${still.length > 1 ? 'run' : 'runs'} at current weights throughout, so this is not a like-for-like comparison of the holdings.` : '')
+    + ' The first recorded allocation is also used for dates before the model was set up.';
+}
 const tickersOf = m => [...new Set([...(m.holdings || []), ...((m.versions || []).flatMap(v => v.holdings))].map(h => h.t).filter(Boolean))];
 /* A saved model used as a holding or benchmark ("@Model name") becomes a synthetic price series.
    As a holding (sleeve) it is net of its own advisory fee, as before. gross = true leaves the fee out: a model used
@@ -1179,11 +1211,12 @@ function benchGross(bench, models) {
 function liveTickers(models, bench) {
   return new Set([...models.flatMap(m => (m.holdings || []).filter(h => h.t && +h.w > 0).map(h => h.t)), ...(bench || []).map(b => b.t)].map(t => String(t).toUpperCase()));
 }
-async function modelSeries(ref, gross = false) {
-  const m = modelByRef(ref); if (!m || MODEL_STACK.has(m.id)) return null;
+async function modelSeries(ref, gross = false, basis = 'dated') {
+  const m0 = modelByRef(ref); if (!m0 || MODEL_STACK.has(m0.id)) return null;
+  const m = onBasis(m0, basis);
   MODEL_STACK.add(m.id);
   try {
-    const al = await alignSeries(tickersOf(m), proxiesOf([m]), gross ? { grossAll: true } : {});
+    const al = await alignSeries(tickersOf(m), proxiesOf([m]), { grossAll: gross, basis });
     if (al.dates.length < 2) return null;
     const raw = backtest(scheduleOf(m), al, 0, al.dates.length - 1, m.rebalance || 'Q');
     const bt = gross ? raw : applyFee(raw, m.fee, m.feeFreq, m.feeAccrue);
@@ -1296,11 +1329,12 @@ async function riskFree(al, i0, i1) {
   return v.length ? { rf: irxYield(mean(v)), src: '13-wk T-bill avg (bond-equivalent yield)' } : { rf: 0, src: 'none (0%)' };
 }
 async function runModel(model, period, toDate, opts = {}) {
+  model = onBasis(model, opts.basis);
   const hold = model.holdings.filter(h => h.t && h.w > 0);
   const bench = parseBlend(model.benchmark || 'SPY');
   const all = [...new Set([...tickersOf(model), ...bench.map(b => b.t)])];
   // opts.asBenchmark: this run IS a benchmark (a model used as one is shown without its own advisory fee, as everywhere else)
-  const al = await alignSeries(all, proxiesOf([model]), { gross: benchGross(bench, [model]), grossAll: !!opts.asBenchmark, live: liveTickers([model], bench) });
+  const al = await alignSeries(all, proxiesOf([model]), { gross: benchGross(bench, [model]), grossAll: !!opts.asBenchmark, live: liveTickers([model], bench), basis: opts.basis });
   if (al.dates.length < 3) return { error: 'Not enough price history yet for these tickers.', al };
   const i1 = toDate ? Math.max(1, _onOrBefore(al.dates, toDate)) : al.dates.length - 1, i0 = Math.min(i1 - 1, periodStart(al.dates, period, i1));
   // one continuous run from the earliest common date, then the requested window is cut out of it
@@ -1323,22 +1357,24 @@ async function runModel(model, period, toDate, opts = {}) {
 }
 /* Several models on ONE common window (side-by-side comparison report). Every model and the benchmark run on the
    same aligned dates, so the first date is set by the latest-starting ticker across all of them. */
-async function runModels(models, period, benchStr) {
+/* opts.basis: 'today' | 'dated' (see BASIS_LABEL), the same for every model. runs[].m is always the saved model. */
+async function runModels(saved, period, benchStr, opts = {}) {
+  const models = saved.map(m => onBasis(m, opts.basis));
   const bench = parseBlend(benchStr || (models[0] && models[0].benchmark) || 'SPY');
   const all = [...new Set([...models.flatMap(tickersOf), ...bench.map(b => b.t)])];
-  const al = await alignSeries(all, proxiesOf(models), { gross: benchGross(bench, models), live: liveTickers(models, bench) });
+  const al = await alignSeries(all, proxiesOf(models), { gross: benchGross(bench, models), live: liveTickers(models, bench), basis: opts.basis });
   if (al.dates.length < 3) return { error: 'Not enough common price history yet for these models.', al };
   const i1 = al.dates.length - 1, i0 = Math.min(i1 - 1, periodStart(al.dates, period, i1));
   const bg = {}; bench.forEach(b => bg[b.t] = (bg[b.t] || 0) + b.w);
   const bb = sliceBT(backtest(bg, al, 0, i1, 'M'), i0);
   const { rf, src } = await riskFree(al, i0, i1);
-  const runs = models.map(m => { const bt = sliceBT(applyFee(backtest(scheduleOf(m), al, 0, i1, m.rebalance || 'Q'), m.fee, m.feeFreq, m.feeAccrue), i0); return { m, bt, sp: perfStats(bt, bb, rf), cal: calendarYears(bt) }; });
+  const runs = models.map((m, k) => { const bt = sliceBT(applyFee(backtest(scheduleOf(m), al, 0, i1, m.rebalance || 'Q'), m.fee, m.feeFreq, m.feeAccrue), i0); return { m: saved[k], bt, sp: perfStats(bt, bb, rf), cal: calendarYears(bt) }; });
   return { runs, bb, sb: perfStats(bb, null, rf), calB: calendarYears(bb), bench, al, i0, i1, rf, rfSrc: src, full: periodFull(al.dates, period, i1) };
 }
 /* Holdings side by side. lists = [[{t,w}...], ...] (weights in %, any total). Returns one row per ticker with each
    list's weight (normalized to 100), the change vs the base list, and a status vs base; plus overlap/turnover per list. */
-function cmpHoldings(lists, base = 0) {
-  const norm = l => { const g = {}; (l || []).filter(h => h.t && +h.w > 0).forEach(h => g[h.t] = (g[h.t] || 0) + +h.w); const s = Object.values(g).reduce((a, b) => a + b, 0) || 1; Object.keys(g).forEach(k => g[k] = g[k] / s * 100); return g; };
+function cmpHoldings(lists, base = 0, asIs = false) {   // asIs: weights are already % of the whole model; don't rescale them to 100
+  const norm = l => { const g = {}; (l || []).filter(h => h.t && +h.w > 0).forEach(h => g[h.t] = (g[h.t] || 0) + +h.w); const s = asIs ? 100 : Object.values(g).reduce((a, b) => a + b, 0) || 1; Object.keys(g).forEach(k => g[k] = g[k] / s * 100); return g; };
   const W = lists.map(norm), B = W[base] || {};
   const keys = [...new Set(W.flatMap(Object.keys))];
   const rows = keys.map(t => {

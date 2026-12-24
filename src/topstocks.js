@@ -62,7 +62,7 @@ async function vTopStocks(id) {
     const rows = await topStockRows(m, rule()); if (my !== seq) return;
     if (!rows.length) { out.innerHTML = `<div class="card"><p class="muted">${st.mode === 'min' ? `No single stock is ${st.thr}% or more of ${esc(m.name)}.` : 'No stock holdings found.'}</p></div>`; return; }
     const minW = Math.min(...rows.map(x => x.tot)) * 100;
-    const r = await runModel(m, perVal(st.per)); if (my !== seq) return;
+    const r = await runModel(m, perVal(st.per), undefined, { basis: 'today' }); if (my !== seq) return;
     if (r.error) { out.innerHTML = `<div class="card"><p class="muted">${esc(r.error)}</p></div>`; return; }
     const D0 = r.bt.dates[0], DT = r.bt.dates[r.bt.dates.length - 1], dates = r.bt.dates, n = dates.length;
     out.innerHTML = `<p class="muted" style="padding:12px">Loading price and market-cap history for ${rows.length} stocks…</p>`;

@@ -40,7 +40,7 @@ async function vCheaper(id) {
     // every column before the advisory fee: the alternatives carry no advisory fee, so the current model must not either
     // (audit Dec 20, 2026: it was net of its 1% fee, so each alternative looked ~1%/yr better and the quarterly fee dips
     // inflated tracking error). Fund expense ratios stay in every column through the funds' own prices.
-    const run = await runModel({ ...m, fee: 0 }, perVal(st.per)); if (run.error) return say(esc(run.error));
+    const run = await runModel({ ...m, fee: 0 }, perVal(st.per), undefined, { basis: 'today' })   /* match what the model holds now, not a past allocation */; if (run.error) return say(esc(run.error));
     const dates = run.bt.dates, rT = run.bt.r;
     // ---- candidates ----
     const own = [...new Set(LT.flatMap(x => Object.keys(x.by || {}).map(l => String(l).split(' › ').pop())))];
