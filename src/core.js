@@ -445,15 +445,42 @@ async function intraday(t) {
   if (s && s.ts && s.ts.length) D.intra[t] = s;
   return s && s.ts && s.ts.length ? s : null;
 }
-/* FMP 5-minute bars (dates come back as Eastern wall-clock time) → {ts, o, h, l, c, v}, oldest first */
+/* FMP bar rows (dates are Eastern wall-clock time) → {ts, o, h, l, c, v}, oldest first, one bar per time */
+function fmpBars(r) {
+  const by = new Map();
+  (r || []).forEach(b => { if (!b || !b.date || !isNum(b.close)) return; const [dd, hm] = String(b.date).split(' '), [H, M] = (hm || '0:0').split(':').map(Number); by.set(Math.round(etInstant(H * 60 + M, dd) / 1000), b); });
+  const rows = [...by].sort((a, z) => a[0] - z[0]);
+  return { ts: rows.map(x => x[0]), o: rows.map(x => x[1].open), h: rows.map(x => x[1].high), l: rows.map(x => x[1].low), c: rows.map(x => x[1].close), v: rows.map(x => x[1].volume || 0), src: 'FMP live' };
+}
+/* FMP 1-minute bars around `endTs` (null = now). Asked one day at a time: a multi-day request comes back with only the newest
+   day, or empty (checked Dec 27, 2026). Four calendar days back bridges a holiday weekend and warms up the averages. */
+async function minuteFMP(t, endTs = null) {
+  if (/=F$|\.NYB$/.test(t)) await FMPX.loadFut();
+  const sym = FMPX.sym(t); if (!sym) return null;
+  const today = etParts(Date.now() / 1000).date, end = endTs ? etParts(endTs).date : today, days = [];
+  for (let k = -4; k <= 4; k++) { const d = addDays(end, k), wd = new Date(d + 'T12:00:00Z').getUTCDay(); if (d <= today && (wd !== 6 || /-USD$/.test(t))) days.push(d); }
+  const parts = await Promise.all(days.map(d => FMPX.get('historical-chart/1min', { symbol: sym, from: d, to: d }, d === today ? 50e3 : 6 * 3600e3)));
+  const s = fmpBars(parts.flatMap(p => Array.isArray(p) ? p : []));
+  return s.ts.length ? s : null;
+}
+/* Stored 5-minute bars with FMP's live ones spliced on when the stored file is more than `maxAge` seconds behind */
+async function freshBars(t, maxAge = 900) {
+  const s = await intraday(t);
+  if (!FMPX.on() || (s && s.ts.length && Date.now() / 1000 - s.ts[s.ts.length - 1] <= maxAge)) return s;
+  const f = await intradayFMP(t).catch(() => null);
+  if (!f || !f.ts.length || (s && s.ts.length && f.ts[f.ts.length - 1] <= s.ts[s.ts.length - 1])) return s;
+  if (!s || !s.ts.length) return { ...f, live: true };
+  const k = s.ts.findIndex(x => x >= f.ts[0]), cut = k < 0 ? s.ts.length : k, j = q => [...s[q].slice(0, cut), ...f[q]];
+  return { ts: j('ts'), o: j('o'), h: j('h'), l: j('l'), c: j('c'), v: j('v'), live: true };
+}
+/* FMP 5-minute bars, same shape */
 async function intradayFMP(t) {
   if (/=F$|\.NYB$/.test(t)) await FMPX.loadFut();
   const sym = FMPX.sym(t); if (!sym) return null;
   const to = new Date(Date.now() + 864e5).toISOString().slice(0, 10), from = new Date(Date.now() - 12 * 864e5).toISOString().slice(0, 10);
   const r = await FMPX.get('historical-chart/5min', { symbol: sym, from, to }, 55e3);
   if (!Array.isArray(r) || !r.length) return null;
-  const rows = r.filter(b => b && b.date && isNum(b.close)).map(b => { const [dd, hm] = String(b.date).split(' '), [H, M] = (hm || '0:0').split(':').map(Number); return { ts: Math.round(etInstant(H * 60 + M, dd) / 1000), b }; }).sort((a, z) => a.ts - z.ts);
-  return { ts: rows.map(x => x.ts), o: rows.map(x => x.b.open), h: rows.map(x => x.b.high), l: rows.map(x => x.b.low), c: rows.map(x => x.b.close), v: rows.map(x => x.b.volume || 0), src: 'FMP live' };
+  return fmpBars(r);
 }
 function metaOf(t) { return D.meta[t] || {}; }
 /* list order for models and watchlists: names that start with numbers first, highest to lowest

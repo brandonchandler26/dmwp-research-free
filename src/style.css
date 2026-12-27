@@ -55,6 +55,7 @@ h3{font-size:15px;margin:0 0 8px}
 .seg button{border:0;background:var(--panel);padding:6px 10px;cursor:pointer;font-size:12px;font-weight:600;color:var(--muted)}
 .seg button.on{background:var(--navy);color:#fff}
 [data-theme=dark] .seg button.on{background:var(--gold);color:#0B1222}
+#zoomNav .btn:disabled{opacity:.4;cursor:default}
 .chip{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);border-radius:20px;padding:4px 10px;font-size:12px;cursor:pointer;background:var(--panel);user-select:none}
 .chip.on{border-color:var(--accent);background:var(--panel2);font-weight:600}
 .chip .sw{width:10px;height:3px;border-radius:2px;display:inline-block}

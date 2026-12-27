@@ -107,7 +107,7 @@ class Chart {
     let mn = Infinity, mx = -Infinity;
     const scan = a => a && a.forEach(v => { if (v !== null && v !== undefined && isFinite(v)) { if (v < mn) mn = v; if (v > mx) mx = v; } });
     S.forEach(s => { if (s.type === 'candle' && s.h) { scan(s.h); scan(s.l); } else scan(s.y); });
-    O.forEach(o => scan(o.y)); B.forEach(b => { scan(b.up); scan(b.lo); });
+    if (!cfg.fitPrice) O.forEach(o => scan(o.y)); if (!cfg.fitPrice) B.forEach(b => { scan(b.up); scan(b.lo); });
     if (!isFinite(mn)) { mn = 0; mx = 1; }
     const pad = (mx - mn) * 0.06 || Math.abs(mx) * 0.02 || 1; mn -= pad; mx += pad;
     const volH = cfg.vol ? mainH * 0.18 : 0;
@@ -135,7 +135,7 @@ class Chart {
     ticks.forEach(t => { const y = Y(t); if (y < padT || y > padT + mainH) return; g.beginPath(); g.moveTo(padL, y); g.lineTo(W - padR, y); g.stroke(); if (!tagYs.some(ty => Math.abs(ty - y) < 13)) g.fillText(yf(t), W - padR + 6, y); });
     if (cfg.pct) { const z = Y(logPct ? 1 : 0); g.strokeStyle = col.muted; g.setLineDash([3, 3]); g.beginPath(); g.moveTo(padL, z); g.lineTo(W - padR, z); g.stroke(); g.setLineDash([]); }
     // x labels
-    const xl = Math.max(2, Math.floor(plotW / 90)); const xs = n / xl;
+    const xl = Math.min(cfg.fitPrice ? n : Infinity, Math.max(2, Math.floor(plotW / 90))); const xs = n / xl;
     g.fillStyle = col.muted; g.textAlign = 'center';
     for (let k = 0; k < xl; k++) { const i = Math.min(n - 1, Math.round(xs * k + xs / 2)); g.fillText(xLabel(cfg.x[i], cfg, n), X(i), H - axisH / 2); }
     g.textAlign = 'left';
@@ -148,14 +148,16 @@ class Chart {
     // vertical event markers: cfg.marks = [{i, label, color}]
     (cfg.marks || []).forEach(mk => { if (!(mk.i >= 0 && mk.i < n)) return; const x = Math.round(X(mk.i)) + 0.5; g.strokeStyle = mk.color || col.muted; g.globalAlpha = 0.55; g.setLineDash([3, 3]); g.beginPath(); g.moveTo(x, padT); g.lineTo(x, padT + mainH); g.stroke(); g.setLineDash([]); g.globalAlpha = 1;
       if (mk.label) { g.font = '600 10px ' + cssv('--sans'); const tw = g.measureText(mk.label).width + 8; g.fillStyle = mk.color || col.muted; g.fillRect(x - tw / 2, padT, tw, 15); g.fillStyle = '#fff'; g.textAlign = 'center'; g.fillText(mk.label, x, padT + 8); g.textAlign = 'left'; g.font = '11px ' + cssv('--mono'); } });
+    // fitPrice: the scale follows the candles only, so averages and bands are clipped to the price area
+    const clip = f => { if (!cfg.fitPrice) return f(); g.save(); g.beginPath(); g.rect(padL, padT, plotW, mainH); g.clip(); f(); g.restore(); };
     // bands
-    B.forEach(b => {
+    clip(() => B.forEach(b => {
       g.fillStyle = b.color; g.globalAlpha = 0.08; g.beginPath(); let started = false;
       for (let i = 0; i < n; i++) if (b.up[i] !== null) { started ? g.lineTo(X(i), Y(b.up[i])) : g.moveTo(X(i), Y(b.up[i])); started = true; }
       for (let i = n - 1; i >= 0; i--) if (b.lo[i] !== null) g.lineTo(X(i), Y(b.lo[i]));
       g.closePath(); g.fill(); g.globalAlpha = 1;
       line(g, b.up, X, Y, b.color, 1, [4, 3]); line(g, b.lo, X, Y, b.color, 1, [4, 3]);
-    });
+    }));
     // series
     S.forEach((s, si) => {
       const c = s.color || cssv('--c' + (si + 1));
@@ -170,12 +172,13 @@ class Chart {
         }
         g.lineWidth = 1;
       } else if (s.type === 'candle' && s.o && n <= plotW / 1.6) {
-        const bw = Math.max(1, step * 0.62);
+        const bw = Math.min(cfg.maxBody || Infinity, Math.max(1, step * 0.62)); if (cfg.maxBody) g.lineWidth = 1.6;
         for (let i = 0; i < n; i++) {
           if (s.c[i] === null) continue; const up = s.c[i] >= s.o[i]; g.strokeStyle = g.fillStyle = up ? col.up : col.down;
           g.beginPath(); g.moveTo(X(i), Y(s.h[i])); g.lineTo(X(i), Y(s.l[i])); g.stroke();
           const y1 = Y(Math.max(s.o[i], s.c[i])), y2 = Y(Math.min(s.o[i], s.c[i])); g.fillRect(X(i) - bw / 2, y1, bw, Math.max(1, y2 - y1));
         }
+        g.lineWidth = 1;
       } else if (s.type === 'area' || (s.type === 'candle')) {
         const grd = g.createLinearGradient(0, padT, 0, padT + mainH); grd.addColorStop(0, hexA(c, .22)); grd.addColorStop(1, hexA(c, 0));
         g.beginPath(); let f = -1, last = -1;
@@ -189,7 +192,7 @@ class Chart {
         line(g, s.y.map((v, i) => i <= k ? v : null), X, Y, c, w); line(g, s.y.map((v, i) => i >= k ? v : null), X, Y, c, w, s.dash || [5, 4]);
       } else line(g, s.y, X, Y, c, s.width || (si === 0 ? 1.8 : 1.5), s.dash);
     });
-    O.forEach(o => line(g, o.y, X, Y, o.color, o.width || 1.3, o.dash));
+    clip(() => O.forEach(o => line(g, o.y, X, Y, o.color, o.width || 1.3, o.dash)));
     // last value tags
     if (cfg.zero && !useLog && mn < 0 && mx > 0) { g.strokeStyle = col.muted; g.setLineDash([2, 3]); g.beginPath(); g.moveTo(padL, Y(0)); g.lineTo(W - padR, Y(0)); g.stroke(); g.setLineDash([]); }
     const valTxt = lv => cfg.pct || cfg.yfmt ? yf(lv) : (Math.abs(lv) >= 1e5 ? fmt.big(lv) : lv.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));

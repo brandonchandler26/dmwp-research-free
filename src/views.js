@@ -167,13 +167,16 @@ function yieldCurveSVG(y) {
 /* Watchlists live in watch.js */
 
 /* ---------- Chart ---------- */
-/* chart ranges: i<n> = n intraday sessions; calendar periods (m1 = one month back to the same date, like the return tables) */
-const RANGES = [['1D', 'i1'], ['5D', 'i5'], ['10D', 'i10'], ['1M', 'm1'], ['3M', 'm3'], ['6M', 'm6'], ['YTD', 'ytd'], ['1Y', 'y1'], ['3Y', 'y3'], ['5Y', 'y5'], ['10Y', 'y10'], ['Max', 'max']];
+/* chart ranges: w<n> = the last n minutes (ZOOM below); i<n> = n intraday sessions; calendar periods (m1 = one month back to the same date, like the return tables) */
+const RANGES = [['15 min', 'w15'], ['1 hour', 'w60'], ['1D', 'i1'], ['5D', 'i5'], ['10D', 'i10'], ['1M', 'm1'], ['3M', 'm3'], ['6M', 'm6'], ['YTD', 'ytd'], ['1Y', 'y1'], ['3Y', 'y3'], ['5Y', 'y5'], ['10Y', 'y10'], ['Max', 'max']];
 // key, label, default color (null = no line color)
 const INDS = [['sma50', 'SMA 50', '#D4A017'], ['sma200', 'SMA 200', '#7A5AA6'], ['ema20', 'EMA 20', '#0E9F9F'], ['bb', 'Bollinger 20,2', '#5C8A2E'], ['vol', 'Volume', null], ['rsi', 'RSI 14', '#7A5AA6'], ['macd', 'MACD', '#00205B']];
 const CH_DEF = { main: '#00205B', up: '#16A34A', down: '#DC2626', macdSig: '#E07B00', sma50: '#D4A017', sma200: '#7A5AA6', ema20: '#0E9F9F', bb: '#5C8A2E', rsi: '#7A5AA6', macd: '#00205B' };
 const CMP_DEF = ['#E07B00', '#0E9F9F', '#C2185B', '#7A5AA6', '#2E7D32', '#5D4037'];
 let CH = null;
+/* close-up views: candle size in seconds and candles per view. "15 min" / "1 hour" are spelled out because 1M/3M/6M are months */
+const ZOOM = { '15 min': { step: 60, n: 15, lab: '1-minute' }, '1 hour': { step: 300, n: 12, lab: '5-minute' } };
+let ZEND = null, ZTK = '';   // close-up stepped back in time: the view ends at the last bar at or before ZEND (null = latest), for ticker ZTK
 /* small color swatch that opens the device's native color picker */
 const swatch = (key, color, title) => `<label class="swatch" title="${esc(title || 'Change color')}" style="background:${esc(color)}"><input type="color" data-ck="${esc(key)}" value="${esc(color)}"></label>`;
 async function vChart(t) {
@@ -202,16 +205,17 @@ async function vChart(t) {
     <div class="row" style="margin-bottom:8px" id="cmpRow">
       ${S.cmpList.map((ct, i) => `<span class="chip on" data-ct="${esc(ct)}">${swatch('cmp:' + ct, cmpCol(ct, i), ct + ' line color')}<b>${esc(ct)}</b><span class="x" data-rm="${esc(ct)}" title="Remove">✕</span></span>`).join('')}
       ${S.cmpList.length < 6 ? `<input class="in" id="cmpAdd" placeholder="+ Compare ticker" style="width:150px;text-transform:uppercase;padding:4px 8px;font-size:13px">` : ''}</div>
+    <div class="row" id="zoomNav" style="margin-bottom:8px;display:none"></div>
     <div id="chart"></div><div class="tiny muted" id="chNote" style="margin-top:6px"></div>
   </div>
   <div class="card"><h2>Key stats</h2><div class="kv" id="kv"></div></div>
   ${tp === 'EQUITY' || (pending(t) && !/X$/.test(t)) ? '<div class="card" id="coCard"><h2>Company</h2><div id="co"></div></div>' : ''}`;
-  CH = new Chart($('#chart'));
+  CH = new Chart($('#chart')); if (ZTK !== t) { ZEND = null; ZTK = t; }
   if ($('#co')) coSummary(t, $('#co'));
   const redraw = async () => { S.cmp = S.cmpList.join(','); LS.set('dmwp:chart', S); await drawMain(t, S); };
   // intraday ranges keep moving during a live session (needs the FMP key on this device)
-  { const route = location.hash; clearInterval(window._chT); window._chT = setInterval(() => { if (location.hash !== route) return clearInterval(window._chT); if (document.hidden || !/^\d+D$/.test(S.range) || (CH && CH.M) || !FMPX.on()) return; if (/=F$/.test(t) || marketOpen()) drawMain(t, S); }, 60000); }
-  $$('#rng button').forEach(b => b.onclick = () => { S.range = b.textContent; $$('#rng button').forEach(x => x.classList.toggle('on', x === b)); redraw(); });
+  { const route = location.hash; clearInterval(window._chT); window._chT = setInterval(() => { if (location.hash !== route) return clearInterval(window._chT); if (document.hidden || !(ZOOM[S.range] ? ZEND === null : /^\d+D$/.test(S.range)) || (CH && CH.M) || !FMPX.on()) return; if (/=F$/.test(t) || marketOpen() || (ZOOM[S.range] && /-USD$|=X$/.test(t))) drawMain(t, S); }, 60000); }
+  $$('#rng button').forEach(b => b.onclick = () => { if (!ZOOM[S.range] || !ZOOM[b.textContent] || S.range === b.textContent) ZEND = null; S.range = b.textContent; $$('#rng button').forEach(x => x.classList.toggle('on', x === b)); redraw(); });
   $$('#typ button').forEach(b => b.onclick = () => { S.type = b.dataset.v; $$('#typ button').forEach(x => x.classList.toggle('on', x === b)); redraw(); });
   $$('#scl button').forEach(b => b.onclick = () => { S.scale = b.dataset.v; $$('#scl button').forEach(x => x.classList.toggle('on', x === b)); redraw(); });
   $$('#bas button').forEach(b => b.onclick = () => { S.basis = b.dataset.v; $$('#bas button').forEach(x => x.classList.toggle('on', x === b)); redraw(); });
@@ -284,24 +288,76 @@ function sessionOf(t, ts) {   // {key, open, close} in ET minutes relative to th
   if (/=F$/.test(t)) return { key: e.min >= 1080 ? addDays(e.date, 1) : e.date, open: -360, close: 1020, rel: e.min >= 1080 ? e.min - 1440 : e.min };
   return { key: e.date, open: 570, close: earlyCloseMin(e.date) || 960, rel: e.min };
 }
+/* Which bars a close-up shows. ts = in-session bar start times (seconds, oldest first); a closing print may sit at the close itself.
+   The view is n candles long, stays inside one session, and starts at the open when the session is younger than that
+   (the rest stays blank and fills in). Returns {i0, i1, start, stop, prev, next}: prev / next = `end` for the view on either side. */
+function zoomWindow(t, ts, step, n, end = null) {
+  if (!ts.length) return null;
+  let last = ts.length - 1; if (end !== null) while (last > 0 && ts[last] > end) last--;
+  const all = /-USD$|=X$|\.NYB$/.test(t), z = sessionOf(t, ts[last]), day0 = ts[last] - z.rel * 60;
+  const open = all ? -Infinity : day0 + z.open * 60, close = all ? Infinity : day0 + z.close * 60;
+  const slot = Math.min(Math.floor(ts[last] / step) * step, close - step), start = Math.max(open, slot - (n - 1) * step), stop = start + n * step;
+  const inV = x => x >= start && (x < stop || (x === stop && x === close));
+  let i0 = last, i1 = last; while (i0 > 0 && inV(ts[i0 - 1])) i0--; while (i1 < ts.length - 1 && inV(ts[i1 + 1])) i1++;
+  return { i0, i1, start, stop, prev: i0 > 0 ? ts[i0 - 1] : null, next: i1 < ts.length - 1 ? Math.floor(ts[i1 + 1] / step) * step + (n - 1) * step : null };
+}
+/* load a close-up's bars: in-session only, plus the official closing price once the session is over */
+async function zoomBars(t, Z) {
+  const s = Z.step === 60 ? (FMPX.on() ? await minuteFMP(t, ZEND).catch(() => null) : null) : await freshBars(t, 300);
+  if (!s || !s.ts.length) return null;
+  const all = /-USD$|=X$|\.NYB$/.test(t), R = { ts: [], o: [], h: [], l: [], c: [], v: [], live: Z.step === 60 || s.live };
+  s.ts.forEach((x, i) => { const z = sessionOf(t, x); if (all || (z.rel >= z.open && z.rel < z.close)) ['ts', 'o', 'h', 'l', 'c', 'v'].forEach(k => R[k].push(s[k][i])); });
+  const m = R.ts.length - 1; if (m < 0) return null;
+  if (!all && !/=F$/.test(t)) {
+    const q = D.quotes[t] || await Q.get(t).catch(() => null), zl = sessionOf(t, R.ts[m]), zq = q && q.ts ? sessionOf(t, q.ts) : null;
+    if (zq && isNum(q.p) && zq.key === zl.key && zq.rel >= zq.close) { const pc = R.c[m]; R.ts.push(Math.round(etInstant(zl.close, zl.key) / 1000)); R.o.push(pc); R.h.push(Math.max(pc, q.p)); R.l.push(Math.min(pc, q.p)); R.c.push(q.p); R.v.push(0); R.print = true; }
+  }
+  return R;
+}
+/* ‹ Earlier · time shown · Later › · Latest */
+function zoomNav(t, S, W) {
+  const el = $('#zoomNav'); if (!el) return;
+  el.style.display = W ? '' : 'none'; if (!W) { el.innerHTML = ''; return; }
+  const f = x => new Date(x * 1000).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: TZ() });
+  const d = new Date(W.start * 1000).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: TZ() });
+  el.innerHTML = `<button class="btn sm" id="zPrev" ${W.prev === null ? 'disabled' : ''}>‹ Earlier</button><b class="small">${esc(d)}, ${esc(f(W.start))} – ${esc(f(W.stop))} ${esc(tzAbbr(new Date(W.start * 1000)))}</b><button class="btn sm" id="zNext" ${W.next === null ? 'disabled' : ''}>Later ›</button>${ZEND !== null ? '<button class="btn sm" id="zNow">Latest</button>' : ''}`;
+  const go = e => { ZEND = e; drawMain(t, S); };
+  $('#zPrev').onclick = () => go(W.prev);
+  $('#zNext').onclick = () => go(W.next >= W.lastTs ? null : W.next);
+  if ($('#zNow')) $('#zNow').onclick = () => go(null);
+}
+let DRAWN = 0;
 async function drawMain(t, S) {
   if ($('#chart') && !$('#chart').querySelector('canvas')) return vChart(t);   // a notice replaced the chart earlier: rebuild it
   const rk = RANGES.find(r => r[0] === S.range)[1];
   const cmp = (S.cmpList || []).filter(x => x && x !== t).slice(0, 6);
   const C = S.colors;
-  let x, o, h, l, c, v, intra = false, days = 1, note = '', intraStart = 0, S1D = null;
-  if (typeof rk === 'string' && rk[0] === 'i') {
-    days = +rk.slice(1);
-    let s = await intraday(t);
-    // live session: GitHub's 15-minute robot schedule is unreliable, so pull today's 5-minute bars straight from FMP
-    // (cached ~1 min) whenever the stored file is more than 15 minutes old, and splice them onto the stored history
-    if (FMPX.on() && (!s || !s.ts.length || Date.now() / 1000 - s.ts[s.ts.length - 1] > 900)) {
-      const f = await intradayFMP(t).catch(() => null);
-      if (f && f.ts.length && (!s || !s.ts.length || f.ts[f.ts.length - 1] > s.ts[s.ts.length - 1])) {
-        if (s && s.ts.length) { const k = s.ts.findIndex(x => x >= f.ts[0]), cut = k < 0 ? s.ts.length : k; s = { ts: [...s.ts.slice(0, cut), ...f.ts], o: [...s.o.slice(0, cut), ...f.o], h: [...s.h.slice(0, cut), ...f.h], l: [...s.l.slice(0, cut), ...f.l], c: [...s.c.slice(0, cut), ...f.c], v: [...s.v.slice(0, cut), ...f.v], live: true }; }
-        else s = { ...f, live: true };
-      }
+  let x, o, h, l, c, v, intra = false, days = 1, note = '', intraStart = 0, S1D = null, W = null;
+  const Z = ZOOM[S.range], turn = ++DRAWN;
+  if (Z) {
+    const s = await zoomBars(t, Z); if (turn !== DRAWN || !$('#chart')) return;   // a newer tap is already drawing, or the page changed
+    W = s && zoomWindow(t, s.ts, Z.step, Z.n, ZEND);
+    if (!W) {
+      zoomNav(t, S, null); const box = $('#chart'); box.classList.remove('chartbox'); $('#chNote').textContent = '';
+      box.innerHTML = Z.step === 60 && !FMPX.on() ? `<div class="notice warn">1-minute candles load live, so this device needs an FMP key in <a href="#/settings">Settings</a>. The 1 hour view works without one.</div>`
+        : `<div class="notice warn">${Z.lab} bars for ${esc(t)} aren't available right now. <button class="btn sm" id="chRetry">Try again</button></div>`;
+      if ($('#chRetry')) $('#chRetry').onclick = () => { delete D.intra[t.toUpperCase()]; vChart(t); }; return;
     }
+    intra = true; W.lastTs = s.ts[s.ts.length - 1];
+    // bars after the view are dropped; bars before it stay so the averages and RSI are warmed up
+    [x, o, h, l, c, v] = ['ts', 'o', 'h', 'l', 'c', 'v'].map(k => s[k].slice(0, W.i1 + 1)); intraStart = W.i0;
+    note = `${Z.lab} candles${D.mode === 'demo' ? ' (demo)' : s.live ? ' live from FMP, refreshed every minute' : ', refreshed ' + feed('every 15 min', 'hourly in market hours')}. `;
+    const now = Date.now() / 1000, zn = sessionOf(t, now), zl = sessionOf(t, W.lastTs), late = Math.round((now - W.lastTs - Z.step) / 60);
+    if (ZEND === null && zn.key === zl.key && zn.rel < zn.close && late >= 5) note += `The newest candle is about ${late} minutes behind the clock. `;
+    if (s.print && W.i1 === s.ts.length - 1) note += 'The last mark is the official closing price. ';
+    if (['sma50', 'sma200', 'ema20', 'bb', 'rsi', 'macd'].some(k => S.ind[k])) note += `Averages, RSI and MACD count ${Z.lab} candles here, not days. The price scale fits the candles, so an average that is far away can sit off the chart (its value is in the line above). `;
+  }
+  zoomNav(t, S, W);
+  if (!Z && typeof rk === 'string' && rk[0] === 'i') {
+    days = +rk.slice(1);
+    // live session: GitHub's 15-minute robot schedule is unreliable, so freshBars pulls today's 5-minute bars straight from FMP
+    // (cached ~1 min) whenever the stored file is more than 15 minutes old, and splices them onto the stored history
+    let s = await freshBars(t);
     // the robot keeps a few sessions; for 5D/10D top up from FMP's live 5-minute bars when they cover more
     if (days > 1 && FMPX.on()) { const sess = z => z && z.ts ? new Set(z.ts.map(x => etParts(x).date)).size : 0; if (sess(s) < days) { const f = await intradayFMP(t).catch(() => null); if (sess(f) > sess(s)) s = f; } }
     if (s && s.ts.length) {
@@ -370,9 +426,10 @@ async function drawMain(t, S) {
     if (live && z.rel < S1D.close - 5) { let ts = Math.floor(lastTs / 300) * 300 + 300; while (sessionOf(t, ts).rel < S1D.close && PAD < 300) { X.push(ts); O.push(null); Hh.push(null); Lw.push(null); Cc.push(null); V.push(0); ts += 300; PAD++; } }
     note = (S1D.fut ? `Futures session: ${etClock(1080, false)} the evening before → ${etClock(1020)}. ` : `Regular session: ${etClock(570, false)} → ${etClock(S1D.close)}${S1D.close === 960 ? '' : ' (early close)'}. `) + (PAD ? '' : S1D.key !== today ? 'Showing the last full session. ' : '') + note;
   }
+  if (W) for (let ts = Math.floor(X[X.length - 1] / Z.step) * Z.step + Z.step; ts < W.stop; ts += Z.step) { X.push(ts); O.push(null); Hh.push(null); Lw.push(null); Cc.push(null); V.push(0); PAD++; }
   const pick = a => [...idx.map(i => a[i]), ...Array(PAD).fill(null)];   // sample a full-length series at the shown bars (+ blank slots)
   const useLog = S.scale !== 'lin';
-  const cfg = { x: X, intraday: intra, days, pct, agg, log: useLog, bg: '#FFFFFF', colors: { up: C.up, down: C.down },
+  const cfg = { x: X, intraday: intra, days, pct, agg, log: useLog, bg: '#FFFFFF', colors: { up: C.up, down: C.down }, fitPrice: !!W, maxBody: W ? 30 : 0,
     series: [{ name: t.replace('^', ''), o: O, h: Hh, l: Lw, c: Cc, y: Cc, type: pct ? 'line' : S.type, color: C.main, mp: intra ? Cc : pick(full.c), mt: intra ? null : pick(full.ac) }], overlays: [], bands: [], panes: [] };
   if (S.ind.sma50) cfg.overlays.push({ name: 'SMA 50', y: pick(Ind.sma(c, 50)), color: C.sma50 });
   if (S.ind.sma200) cfg.overlays.push({ name: 'SMA 200', y: pick(Ind.sma(c, 200)), color: C.sma200 });
@@ -385,7 +442,7 @@ async function drawMain(t, S) {
     cfg.overlays = [];
     for (const [k, ct] of cmp.entries()) {
       let y;
-      if (intra) { const s2 = await intraday(ct); if (!s2) continue; const mp = new Map(s2.ts.map((ts, i) => [ts, s2.c[i]])); let last = null; y = cfg.x.map((ts, k) => { if (k >= cfg.x.length - PAD) return null; if (mp.has(ts)) last = mp.get(ts); return last; }); }
+      if (intra) { const s2 = Z ? await zoomBars(ct, Z) : await intraday(ct); if (!s2) { if (Z) note += `No ${Z.lab} bars for ${ct}. `; continue; } const mp = new Map(s2.ts.map((ts, i) => [ts, s2.c[i]])); let last = null; y = cfg.x.map((ts, k) => { if (k >= cfg.x.length - PAD) return null; if (mp.has(ts)) last = mp.get(ts); return last; }); }
       let yp = null, yt = null;
       if (!intra) { const s2 = await prices(ct); if (!s2) { note += `No data for ${ct} yet. `; OD.ensure([ct]).then(r => r.ok && location.hash.startsWith('#/chart') && drawMain(t, S)); continue; }
         const al = arr => { const mp = new Map(s2.d.map((d, i) => [d, arr[i]])); let last = null; return cfg.x.map(d => { if (mp.has(d)) last = mp.get(d); return last; }); };
@@ -393,11 +450,12 @@ async function drawMain(t, S) {
       cfg.series.push({ name: ct.replace('^', ''), y, type: 'line', color: S.cmpColors[ct] || CMP_DEF[k % CMP_DEF.length], mp: yp || y, mt: yt });
     }
     if (!intra) cfg.series[0].y = (S.basis === 'tr' ? full.ac : full.c).slice(i0);
-    note += 'Compare mode: % change from the first visible day' + (intra ? '.' : S.basis === 'tr' ? ', total return (dividends reinvested).' : ', price only (switch to Total return to include dividends).');
+    note += 'Compare mode: % change from the first visible ' + (Z ? 'candle' : 'day') + (intra ? '.' : S.basis === 'tr' ? ', total return (dividends reinvested).' : ', price only (switch to Total return to include dividends).');
   }
   if (!intra && !pct) note += S.basis === 'tr' ? ' Total-return basis: past prices are adjusted down for dividends paid since.' : ' Price basis (dividends not included).';
   if (useLog) note += ' Log scale.';
   note += ' Tip: click-and-drag (or press, hold and slide on a phone) to measure the change between two dates.';
+  if (turn !== DRAWN) return;
   CH.set(cfg);
   $('#chNote').textContent = note.trim();
 }
