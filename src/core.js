@@ -42,6 +42,8 @@ const fmt = {
   pct(v, d = 2, sign = true) { return isNum(v) ? (sign && v > 0 ? '+' : '') + (v * 100).toFixed(d) + '%' : '—'; },
   pp(v, d = 2) { return isNum(v) ? (v > 0 ? '+' : '') + v.toFixed(d) : '—'; },   // already in percent points
   w(v, d = 2) { return isNum(v) ? v.toFixed(d) + '%' : '—'; },
+  /* share / contract counts: exact below a million (1,352 and 1,011 must not both read "1K"), then 2 decimals */
+  vol(v) { if (!isNum(v)) return '—'; const a = Math.abs(v); return a >= 1e9 ? (v / 1e9).toFixed(2) + 'B' : a >= 1e6 ? (v / 1e6).toFixed(2) + 'M' : Math.round(v).toLocaleString('en-US'); },
   big(v) { if (!isNum(v)) return '—'; const a = Math.abs(v); return a >= 1e12 ? (v / 1e12).toFixed(2) + 'T' : a >= 1e9 ? (v / 1e9).toFixed(2) + 'B' : a >= 1e6 ? (v / 1e6).toFixed(1) + 'M' : a >= 1e3 ? (v / 1e3).toFixed(0) + 'K' : v.toFixed(0); },
   x(v, d = 2) { return isNum(v) ? v.toFixed(d) : '—'; },
 };

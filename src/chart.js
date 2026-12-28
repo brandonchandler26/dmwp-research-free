@@ -9,6 +9,15 @@ cfg = {
 }
 */
 function cssv(n) { return getComputedStyle(document.documentElement).getPropertyValue(n).trim(); }
+/* lowest and highest price a chart has to show. Candles and OHLC bars need their highs and lows, not just closes
+   (Dec 27, 2026: OHLC bars were scaled on closes, so highs ran off the top). fit = ignore averages and bands. */
+function priceRange(S, O, B, fit) {
+  let mn = Infinity, mx = -Infinity;
+  const scan = a => a && a.forEach(v => { if (v !== null && v !== undefined && isFinite(v)) { if (v < mn) mn = v; if (v > mx) mx = v; } });
+  S.forEach(s => { if ((s.type === 'candle' || s.type === 'ohlc') && s.h) { scan(s.h); scan(s.l); } else scan(s.y); });
+  if (!fit) { O.forEach(o => scan(o.y)); B.forEach(b => { scan(b.up); scan(b.lo); }); }
+  return [mn, mx];
+}
 class Chart {
   constructor(el) {
     this.el = el; el.__chart = this; el.classList.add('chartbox', 'chartcard');   // __chart: lets "Ask about this page" read the series behind the drawing   // every chart draws on the white chart card, in either theme
@@ -88,7 +97,10 @@ class Chart {
     const col = { ink: cssv('--ink'), muted: cssv('--muted'), grid: cssv('--grid'), up: (cfg.colors && cfg.colors.up) || cssv('--up'), down: (cfg.colors && cfg.colors.down) || cssv('--down'), line: cssv('--line'), panel: cssv('--panel') };
     const n = cfg.x.length;
     const panes = cfg.panes || [];
-    const axisH = 20, padR = 58, padL = 6, padT = 10;
+    const axisH = 20, padL = 6, padT = 10;
+    // right margin: wide enough for the last-price tag (28,122.75 needs more than the usual 58px)
+    let padR = 58;
+    if (!cfg.pct && !cfg.endLabels) { g.font = '11px ' + cssv('--mono'); cfg.series.forEach(s => { const lv = lastVal(s.y || s.c); if (lv === null || !isFinite(lv)) return; const tx = cfg.yfmt ? cfg.yfmt(lv) : Math.abs(lv) >= 1e5 ? fmt.big(lv) : lv.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); padR = Math.max(padR, Math.ceil(g.measureText(tx).width) + 14); }); }
     const subH = panes.length ? Math.min(110, Math.max(70, H * 0.2)) : 0;
     const mainH = H - axisH - padT - subH * panes.length;
     const plotW = W - padL - padR, step = plotW / Math.max(1, n);
@@ -104,17 +116,14 @@ class Chart {
     const S = cfg.series.map(s => ({ ...s, y: tf(s.y || s.c), o: cfg.pct ? null : s.o, h: cfg.pct ? null : s.h, l: cfg.pct ? null : s.l, c: cfg.pct ? null : s.c }));
     const O = (cfg.overlays || []).map(o => ({ ...o, y: cfg.pct ? tf(o.y) : o.y }));
     const B = cfg.pct ? [] : (cfg.bands || []);
-    let mn = Infinity, mx = -Infinity;
-    const scan = a => a && a.forEach(v => { if (v !== null && v !== undefined && isFinite(v)) { if (v < mn) mn = v; if (v > mx) mx = v; } });
-    S.forEach(s => { if (s.type === 'candle' && s.h) { scan(s.h); scan(s.l); } else scan(s.y); });
-    if (!cfg.fitPrice) O.forEach(o => scan(o.y)); if (!cfg.fitPrice) B.forEach(b => { scan(b.up); scan(b.lo); });
+    let [mn, mx] = priceRange(S, O, B, cfg.fitPrice);
     if (!isFinite(mn)) { mn = 0; mx = 1; }
     const pad = (mx - mn) * 0.06 || Math.abs(mx) * 0.02 || 1; mn -= pad; mx += pad;
-    const volH = cfg.vol ? mainH * 0.18 : 0;
+    const volH = cfg.vol ? mainH * 0.18 : 0, volGap = cfg.fitPrice ? volH + 4 : volH * 0.6;   // close-ups keep the price bars clear of the volume bars
     const useLog = cfg.log && mn + pad > 0;
     if (useLog) { const a = Math.log(mn + pad), b = Math.log(mx - pad), p2 = (b - a) * 0.06 || 0.02; mn = Math.exp(a - p2); mx = Math.exp(b + p2); }
     const lmn = Math.log(Math.max(mn, 1e-9)), lmx = Math.log(mx);
-    const Y = useLog ? (v => padT + (lmx - Math.log(v)) / (lmx - lmn) * (mainH - volH * 0.6)) : (v => padT + (mx - v) / (mx - mn) * (mainH - volH * 0.6));
+    const Y = useLog ? (v => padT + (lmx - Math.log(v)) / (lmx - lmn) * (mainH - (cfg.vol ? volGap : 0))) : (v => padT + (mx - v) / (mx - mn) * (mainH - (cfg.vol ? volGap : 0)));
     this.L = { n, X, Y, step, padL, padR, padT, mainH, W, H, axisH, subH, mn, mx, plotW, S, O, panes, asPct };
     g.clearRect(0, 0, W, H);
     if (cfg.bg) { g.fillStyle = cfg.bg; g.fillRect(0, 0, W, H); }
@@ -122,7 +131,7 @@ class Chart {
     // grid + y labels
     // dense, readable y labels: aim for one every ~30px; on log scale use round linear steps when the range is
     // narrow (looks like Koyfin/Yahoo) and 1-2-5 style steps when it spans multiples, then drop any that crowd together
-    const plotH = mainH - (cfg.vol ? mainH * 0.18 * 0.6 : 0), want = Math.max(5, Math.floor(plotH / 24));
+    const plotH = mainH - (cfg.vol ? volGap : 0), want = Math.max(5, Math.floor(plotH / 24));
     let ticks = logPct ? niceTicks((mn - 1) * 100, (mx - 1) * 100, want).map(p => 1 + p / 100).filter(r => r > 0)
       : useLog ? (mx / mn < 3 ? niceTicks(mn, mx, want) : logTicks(mn, mx, want)) : niceTicks(mn, mx, want);
     { const kept = []; let lastY = Infinity; ticks.slice().sort((a, b) => a - b).forEach(t => { const y = Y(t); if (lastY - y >= 16) { kept.push(t); lastY = y; } }); ticks = kept; }
@@ -262,7 +271,7 @@ class Chart {
       else { let v = L.S[si].y[i]; if (cfg.pct && v !== null && v !== undefined) v = L.asPct(v); parts.push(`<span style="color:${c}">●</span> ${esc(s.name)} <b>${v === null || v === undefined ? '—' : cfg.pct ? (v > 0 ? '+' : '') + v.toFixed(2) + '%' : cfg.tipfmt ? cfg.tipfmt(v) : fmt.p(v)}</b>`); }
     });
     (cfg.overlays || []).forEach((o, k) => { const v = L.O[k].y[i]; if (v !== null && v !== undefined) parts.push(`<span style="color:${o.color}">—</span> ${esc(o.name)} ${cfg.pct ? L.asPct(v).toFixed(2) + '%' : fmt.p(v)}`); });
-    if (cfg.vol && cfg.vol.v[i]) parts.push(`Vol ${fmt.big(cfg.vol.v[i])}`);
+    if (cfg.vol && cfg.vol.v[i]) parts.push(`Vol ${fmt.vol(cfg.vol.v[i])}`);
     (cfg.panes || []).forEach(p => {
       if (p.kind === 'rsi' && p.y[i] !== null) parts.push(`RSI ${p.y[i].toFixed(1)}`);
       if (p.kind === 'macd' && p.macd[i] !== null) parts.push(`MACD ${p.macd[i].toFixed(2)} / ${p.signal[i] !== null ? p.signal[i].toFixed(2) : '—'}`);
