@@ -164,6 +164,7 @@ function mxBreadth(B) {
     ${t('New 52-wk highs / lows', `${R.nh} / ${R.nl}`, '', '', 'hl')}${t('Advancers / decliners', `${R.adv} / ${R.dec}`, dshort(R.asOf), '', 'ad')}${t('Up volume', mxNum(R.upvPct, 0) + '%', '≥90% or ≤10% = a 90% day', '', 'uv')}${t('McClellan oscillator', mxNum(R.mcc, 0), 'below −50 oversold, above +50 overbought', cls(R.mcc))}
     ${t('S&P 500 advancing, 10-day avg', mxNum(100 * (R.adv10 ?? R.zweig), 1) + '%', 'average share of S&P 500 stocks rising; not the Zweig Breadth Thrust, which uses NYSE issues')}</div>
     <div id="mxDrill"></div>
+    <div class="card" style="margin-top:12px" id="zbCard"></div>
     <div class="grid g2" style="margin-top:12px"><div class="card"><h2>Signals</h2><div class="kv">
       <div>90% down days (recent)<b>${(R.dn90 || []).slice(-4).map(dshort).join(', ') || '—'}</b></div><div>90% up days (recent)<b>${(R.up90 || []).slice(-4).map(dshort).join(', ') || '—'}</b></div></div>
       <p class="tiny muted">A 90% down day (90%+ of volume in falling stocks) marks panic selling; a 90% up day soon after has historically marked durable lows. ${R.members} current S&P 500 members (today's list, so older history has a small survivor bias).</p></div>
@@ -183,6 +184,7 @@ function mxBreadth(B) {
     new Chart($('#mxB3')).set({ x: s.d, series: [{ name: 'A/D line', y: s.ad, type: 'line', color: RPAL[0] }], endLabels: true, yfmt: v => v.toFixed(0) });
     if (R.ew && $('#mxB4')) { const e = mxSlice(R.ew, ['rsp_spy', 'hyg_ief'], n); new Chart($('#mxB4')).set({ x: e.d, series: [{ name: 'RSP/SPY', y: e.rsp_spy, type: 'line', color: RPAL[3] }], endLabels: true, yfmt: v => v.toFixed(3) }); new Chart($('#mxB5')).set({ x: e.d, series: [{ name: 'HYG/IEF', y: e.hyg_ief, type: 'line', color: RPAL[4] }], endLabels: true, yfmt: v => v.toFixed(3) }); }
   };
+  zbCard($('#zbCard'));
   wireSeg('mxBr', k => { LS.set('dmwp:mxBr', k); draw(); }); draw();
   $$('#mxBT .tile[data-dr]').forEach(el => el.onclick = () => mxDrill(el.dataset.dr === LS.get('dmwp:mxdr', '') && $('#mxDrill').innerHTML ? '' : el.dataset.dr));
   const last = LS.get('dmwp:mxdr', ''); if (last && can) mxDrill(last, true);

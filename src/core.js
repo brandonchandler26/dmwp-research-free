@@ -100,6 +100,7 @@ WS.settings.gh = Object.assign({}, DEFAULT_WS.settings.gh, WS.settings.gh || {})
 WS.holdingsTrack = WS.holdingsTrack || [];
 WS.tomb = WS.tomb || {};
 WS.cmpSnaps = WS.cmpSnaps || [];
+WS.nyse = WS.nyse || [];   // published NYSE counts typed in to confirm a Zweig thrust: {id, d, a: advancing, b: declining}
 WS.assets = WS.assets || [];
 WS.distSplits = WS.distSplits || [];   // short/long-term capital-gain splits typed in from a fund company's notice: {id, t, ex, st, lt}   // custom assets (#CODE): valuation series for anything without a market feed
 /* ---------- Workspace safety: change stamps, tombstones, version history ----------
@@ -110,7 +111,7 @@ const WSX = {
   sig(x) { const { u, ...rest } = x; return JSON.stringify(rest); },
   stamp() {
     const now = Date.now(), cur = {};
-    for (const x of [...WS.models, ...WS.watchlists, ...(WS.wlViews || []), ...(WS.alerts || []), ...(WS.jeeves || []), ...(WS.cmpSnaps || []), ...(WS.assets || []), ...(WS.distSplits || [])]) { if (!x.id) x.id = uid(); const s = WSX.sig(x); cur[x.id] = s; if (WSX.last && WSX.last[x.id] !== s) x.u = now; if (!x.u) x.u = WSX.last ? now : 1; }
+    for (const x of [...WS.models, ...WS.watchlists, ...(WS.wlViews || []), ...(WS.alerts || []), ...(WS.jeeves || []), ...(WS.cmpSnaps || []), ...(WS.assets || []), ...(WS.distSplits || []), ...(WS.nyse || [])]) { if (!x.id) x.id = uid(); const s = WSX.sig(x); cur[x.id] = s; if (WSX.last && WSX.last[x.id] !== s) x.u = now; if (!x.u) x.u = WSX.last ? now : 1; }
     if (WSX.last) for (const id of Object.keys(WSX.last)) if (!(id in cur)) WS.tomb[id] = now;
     WSX.last = cur;
   },
@@ -123,12 +124,12 @@ const WSX = {
       const order = [...a, ...b].map(x => x.id).filter((id, i, arr) => arr.indexOf(id) === i);
       return order.map(id => m.get(id)).filter(x => !(tomb[x.id] > (x.u || 0)));
     };
-    const before = JSON.stringify([WS.models, WS.watchlists, WS.holdingsTrack, WS.wlViews, WS.alerts, WS.jeeves, WS.cmpSnaps, WS.assets, WS.distSplits]);
-    WS.models = pick(WS.models, remote.models); WS.watchlists = pick(WS.watchlists, remote.watchlists); WS.wlViews = pick(WS.wlViews || [], remote.wlViews || []); WS.alerts = pick(WS.alerts || [], remote.alerts || []); WS.jeeves = pick(WS.jeeves || [], remote.jeeves || []); WS.cmpSnaps = pick(WS.cmpSnaps || [], remote.cmpSnaps || []); WS.assets = pick(WS.assets || [], remote.assets || []); WS.distSplits = pick(WS.distSplits || [], remote.distSplits || []);
+    const before = JSON.stringify([WS.models, WS.watchlists, WS.holdingsTrack, WS.wlViews, WS.alerts, WS.jeeves, WS.cmpSnaps, WS.assets, WS.distSplits, WS.nyse]);
+    WS.models = pick(WS.models, remote.models); WS.watchlists = pick(WS.watchlists, remote.watchlists); WS.wlViews = pick(WS.wlViews || [], remote.wlViews || []); WS.alerts = pick(WS.alerts || [], remote.alerts || []); WS.jeeves = pick(WS.jeeves || [], remote.jeeves || []); WS.cmpSnaps = pick(WS.cmpSnaps || [], remote.cmpSnaps || []); WS.assets = pick(WS.assets || [], remote.assets || []); WS.distSplits = pick(WS.distSplits || [], remote.distSplits || []); WS.nyse = pick(WS.nyse || [], remote.nyse || []);
     WS.holdingsTrack = [...new Set([...(WS.holdingsTrack || []), ...(remote.holdingsTrack || [])])];
     const cut = Date.now() - 365 * 864e5; for (const k of Object.keys(tomb)) if (tomb[k] < cut) delete tomb[k];
     WS.tomb = tomb; syncComposites(); WSX.last = null; WSX.stamp();
-    return before !== JSON.stringify([WS.models, WS.watchlists, WS.holdingsTrack, WS.wlViews, WS.alerts, WS.jeeves, WS.cmpSnaps, WS.assets, WS.distSplits]);
+    return before !== JSON.stringify([WS.models, WS.watchlists, WS.holdingsTrack, WS.wlViews, WS.alerts, WS.jeeves, WS.cmpSnaps, WS.assets, WS.distSplits, WS.nyse]);
   },
   // rolling local history: last 40 versions, at most one every 5 minutes, plus one before any merge/restore
   snap(label, force) {
@@ -138,7 +139,7 @@ const WSX = {
     while (h.length > 40 || (h.length > 5 && !LS.set('dmwp:wshist', h))) h.shift();
     LS.set('dmwp:wshist', h);
   },
-  restore(data) { WSX.snap('Before restore', true); WS.models = data.models || WS.models; WS.watchlists = data.watchlists || WS.watchlists; WS.holdingsTrack = data.holdingsTrack || WS.holdingsTrack; if (data.wlViews) WS.wlViews = data.wlViews; if (data.alerts) WS.alerts = data.alerts; if (data.jeeves) WS.jeeves = data.jeeves; if (data.cmpSnaps) WS.cmpSnaps = data.cmpSnaps; if (data.assets) WS.assets = data.assets; if (data.distSplits) WS.distSplits = data.distSplits; WSX.last = null; WSX.stamp(); for (const x of [...WS.models, ...WS.watchlists, ...(WS.wlViews || []), ...(WS.alerts || []), ...(WS.jeeves || []), ...(WS.cmpSnaps || []), ...(WS.assets || []), ...(WS.distSplits || [])]) { x.u = Date.now(); delete WS.tomb[x.id]; } saveWS(); }
+  restore(data) { WSX.snap('Before restore', true); WS.models = data.models || WS.models; WS.watchlists = data.watchlists || WS.watchlists; WS.holdingsTrack = data.holdingsTrack || WS.holdingsTrack; if (data.wlViews) WS.wlViews = data.wlViews; if (data.alerts) WS.alerts = data.alerts; if (data.jeeves) WS.jeeves = data.jeeves; if (data.cmpSnaps) WS.cmpSnaps = data.cmpSnaps; if (data.assets) WS.assets = data.assets; if (data.distSplits) WS.distSplits = data.distSplits; if (data.nyse) WS.nyse = data.nyse; WSX.last = null; WSX.stamp(); for (const x of [...WS.models, ...WS.watchlists, ...(WS.wlViews || []), ...(WS.alerts || []), ...(WS.jeeves || []), ...(WS.cmpSnaps || []), ...(WS.assets || []), ...(WS.distSplits || []), ...(WS.nyse || [])]) { x.u = Date.now(); delete WS.tomb[x.id]; } saveWS(); }
 };
 /* ---------- Composite models: e.g. 60/40 = 60% of the Equity model + 40% of the Fixed Income model, looked through to the funds.
    m.comp = [{ ref: <model id> | <ticker>, w: % }]; m.compBench !== false -> benchmark blended from the parts' benchmarks.
@@ -280,7 +281,7 @@ const GH = {
     const r = await fetch(`https://api.github.com/repos/${g.owner}/${g.repo}/dispatches`, { method: 'POST', headers: { Authorization: `Bearer ${g.token}`, Accept: 'application/vnd.github+json', 'Content-Type': 'application/json' }, body: JSON.stringify({ event_type: type, client_payload: payload }) });
     if (!r.ok) throw new Error(GH.why(r.status));
   },
-  payload() { return { v: 2, savedAt: new Date().toISOString(), models: WS.models, watchlists: WS.watchlists, holdingsTrack: WS.holdingsTrack, wlViews: WS.wlViews || [], alerts: WS.alerts || [], jeeves: WS.jeeves || [], cmpSnaps: WS.cmpSnaps || [], assets: WS.assets || [], distSplits: WS.distSplits || [], tomb: WS.tomb }; },
+  payload() { return { v: 2, savedAt: new Date().toISOString(), models: WS.models, watchlists: WS.watchlists, holdingsTrack: WS.holdingsTrack, wlViews: WS.wlViews || [], alerts: WS.alerts || [], jeeves: WS.jeeves || [], cmpSnaps: WS.cmpSnaps || [], assets: WS.assets || [], distSplits: WS.distSplits || [], nyse: WS.nyse || [], tomb: WS.tomb }; },
   decode(f) { return VAULT.openJSON(decodeURIComponent(escape(atob(f.content.replace(/\n/g, ''))))); },   // async: the file may be sealed
   async encode(obj) { return btoa(unescape(encodeURIComponent(await VAULT.seal(JSON.stringify(obj, null, 1))))); },
   // pull = MERGE (never overwrite): items edited on this device and not yet uploaded are kept

@@ -28,6 +28,7 @@ from statistics import median
 import requests
 
 import fmp
+import nyse_breadth
 from common import DATA, load_json, save_json, now_iso, update_status
 
 OUT = DATA / "market" / "mechanics.json"
@@ -291,7 +292,9 @@ def score_parts(m):
         add("Trend followers (S&P)", 1 if a >= 0.5 else -1 if a <= -0.5 else 0,
             f"Trend signals {a:+.2f} (−1 all short … +1 all long)" + (f"; next sell trigger {c['sellBelow']['ma']:,.0f} ({c['sellBelow']['dist']:+.1f}%)" if c.get("sellBelow") else "") + ".")
     b = m.get("breadth") or {}
-    if b.get("pct50") is not None:
+    if (m.get("zweig") or {}).get("recent"):         # NYSE issues, confirmed with published counts (nyse_breadth.py)
+        add("Breadth", 2, f"Zweig Breadth Thrust on {m['zweig']['recent']} (NYSE issues, confirmed with published counts): one of the strongest historical buy signals.")
+    elif b.get("pct50") is not None:
         p = b["pct50"]
         if p < 20:
             add("Breadth", 1, f"Only {p:.0f}% of S&P 500 stocks above their 50-day average: washed out, usually near a low.")
@@ -937,6 +940,13 @@ def main():
         M["breadth"] = build_breadth(today)
     except Exception as e:  # noqa
         print("breadth failed", e)
+    try:
+        N = nyse_breadth.update(fmp, today)
+        if N:
+            ws = load_json(DATA.parent / "config" / "workspace.json", {}) or {}
+            M["zweig"] = nyse_breadth.zweig(N["h"], nyse_breadth.published(ws))
+    except Exception as e:  # noqa
+        print("NYSE breadth failed", e)
     M["putcall"] = build_putcall(today, [r["d"] for r in spx])
     scr = load_json(DATA / "market" / "screener.json", {}) or {}
     caps = {}
