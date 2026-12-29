@@ -14,10 +14,10 @@ const FIND = [
   ['New 52-week highs / lows', 'Market mechanics › Breadth & credit', '#/mechanics/breadth', 'new highs new lows 52 week nh nl breadth', { h: 'New 52-wk highs / lows', ls: { 'dmwp:mxdr': 'hl' } }],
   ['McClellan oscillator', 'Market mechanics › Breadth & credit', '#/mechanics/breadth', 'mcclellan summation overbought oversold breadth momentum', { h: 'McClellan oscillator' }],
   ['Up volume % / 90% days', 'Market mechanics › Breadth & credit', '#/mechanics/breadth', 'up volume down volume 90 percent day panic selling capitulation breadth', { h: 'Up volume', ls: { 'dmwp:mxdr': 'uv' } }],
-  ['Zweig breadth thrust', 'Market mechanics › Breadth & credit', '#/mechanics/breadth', 'zweig thrust breadth thrust signal', { h: 'Zweig thrust gauge' }],
+  ['S&P 500 advancing, 10-day average (not the Zweig thrust)', 'Market mechanics › Breadth & credit', '#/mechanics/breadth', 'zweig breadth thrust percent advancing 10 day average', { h: 'S&P 500 advancing, 10-day avg' }],
   ['Equal-weight vs cap-weight (RSP/SPY)', 'Market mechanics › Breadth & credit', '#/mechanics/breadth', 'rsp spy equal weight cap weight participation concentration breadth', { h: 'Equal-weight ÷ cap-weight' }],
   ['High yield vs Treasuries (HYG/IEF) & credit checks', 'Market mechanics › Breadth & credit', '#/mechanics/breadth', 'credit spreads junk bonds high yield hyg ief lqd investment grade confirmation', { h: 'High yield ÷ Treasuries' }],
-  ['Breadth signals (90% days, last thrust)', 'Market mechanics › Breadth & credit', '#/mechanics/breadth', 'breadth signals 90 down day 90 up day thrust', { h: 'Signals' }],
+  ['Breadth signals (90% days)', 'Market mechanics › Breadth & credit', '#/mechanics/breadth', 'breadth signals 90 down day 90 up day', { h: 'Signals' }],
   // ---- Charts
   ['15-minute chart (1-minute candles)', 'Charts › 15 min', '#/chart', '15 minute 15m 15min one minute 1 minute candles intraday zoom close-up chart', { ls: { 'dmwp:chart': { range: '15 min' } } }],
   ['Hourly chart (5-minute candles)', 'Charts › 1 hour', '#/chart', 'hourly hour 1h 60 minute five minute 5 minute candles intraday zoom close-up chart', { ls: { 'dmwp:chart': { range: '1 hour' } } }],

@@ -162,12 +162,11 @@ function mxBreadth(B) {
   const t = (lab, v, sub, c = '', dr = '') => `<div class="tile"${dr && can ? ` data-dr="${dr}" style="cursor:pointer"` : ''}><div class="row between"><b class="small">${lab}</b>${dr && can ? '<span class="tiny muted">list ›</span>' : ''}</div><div class="p ${c}">${v}</div><div class="tiny muted">${sub || ''}</div></div>`;
   B.innerHTML = `<div class="tiles" id="mxBT">${t('Above 20-day avg', mxNum(R.pct20, 0) + '%', 'short-term', '', 'd20')}${t('Above 50-day avg', mxNum(R.pct50, 0) + '%', 'under 20% = washed out', R.pct50 < 20 ? 'up' : '', 'd50')}${t('Above 200-day avg', mxNum(R.pct200, 0) + '%', 'long-term health', '', 'd200')}
     ${t('New 52-wk highs / lows', `${R.nh} / ${R.nl}`, '', '', 'hl')}${t('Advancers / decliners', `${R.adv} / ${R.dec}`, dshort(R.asOf), '', 'ad')}${t('Up volume', mxNum(R.upvPct, 0) + '%', '≥90% or ≤10% = a 90% day', '', 'uv')}${t('McClellan oscillator', mxNum(R.mcc, 0), 'below −50 oversold, above +50 overbought', cls(R.mcc))}
-    ${t('Zweig thrust gauge', mxNum(R.zweig, 3), 'from <0.40 to >0.615 in 10 days = thrust', R.zweig > 0.615 ? 'up' : R.zweig < 0.4 ? 'down' : '')}</div>
+    ${t('S&P 500 advancing, 10-day avg', mxNum(100 * (R.adv10 ?? R.zweig), 1) + '%', 'average share of S&P 500 stocks rising; not the Zweig Breadth Thrust, which uses NYSE issues')}</div>
     <div id="mxDrill"></div>
     <div class="grid g2" style="margin-top:12px"><div class="card"><h2>Signals</h2><div class="kv">
-      <div>Last breadth thrust<b class="${R.thrustRecent ? 'up' : ''}">${R.thrusts && R.thrusts.length ? dshort(R.thrusts[R.thrusts.length - 1]) : 'none in 2.5 yrs'}</b></div>
       <div>90% down days (recent)<b>${(R.dn90 || []).slice(-4).map(dshort).join(', ') || '—'}</b></div><div>90% up days (recent)<b>${(R.up90 || []).slice(-4).map(dshort).join(', ') || '—'}</b></div></div>
-      <p class="tiny muted">A 90% down day (90%+ of volume in falling stocks) marks panic selling; a 90% up day soon after — or a breadth thrust — has historically marked durable lows. ${R.members} current S&P 500 members (today's list, so older history has a small survivor bias).</p></div>
+      <p class="tiny muted">A 90% down day (90%+ of volume in falling stocks) marks panic selling; a 90% up day soon after has historically marked durable lows. ${R.members} current S&P 500 members (today's list, so older history has a small survivor bias).</p></div>
       <div class="card"><h2>Confirmation checks <span class="tiny muted">last 20 days</span></h2><div class="kv">
         <div>Equal-weight (RSP) vs S&P (SPY)<b class="${cls(cr.ew)}">${mxPP(cr.ew)}</b></div><div>High yield (HYG)<b class="${cls(cr.hyg20)}">${mxPP(cr.hyg20)}</b></div>
         <div>Investment grade (LQD)<b class="${cls(cr.lqd20)}">${mxPP(cr.lqd20)}</b></div><div>S&P 500 (SPY)<b class="${cls(cr.spy20)}">${mxPP(cr.spy20)}</b></div>

@@ -10642,12 +10642,11 @@ function mxBreadth(B) {
   const t = (lab, v, sub, c = '', dr = '') => `<div class="tile"${dr && can ? ` data-dr="${dr}" style="cursor:pointer"` : ''}><div class="row between"><b class="small">${lab}</b>${dr && can ? '<span class="tiny muted">list ›</span>' : ''}</div><div class="p ${c}">${v}</div><div class="tiny muted">${sub || ''}</div></div>`;
   B.innerHTML = `<div class="tiles" id="mxBT">${t('Above 20-day avg', mxNum(R.pct20, 0) + '%', 'short-term', '', 'd20')}${t('Above 50-day avg', mxNum(R.pct50, 0) + '%', 'under 20% = washed out', R.pct50 < 20 ? 'up' : '', 'd50')}${t('Above 200-day avg', mxNum(R.pct200, 0) + '%', 'long-term health', '', 'd200')}
     ${t('New 52-wk highs / lows', `${R.nh} / ${R.nl}`, '', '', 'hl')}${t('Advancers / decliners', `${R.adv} / ${R.dec}`, dshort(R.asOf), '', 'ad')}${t('Up volume', mxNum(R.upvPct, 0) + '%', '≥90% or ≤10% = a 90% day', '', 'uv')}${t('McClellan oscillator', mxNum(R.mcc, 0), 'below −50 oversold, above +50 overbought', cls(R.mcc))}
-    ${t('Zweig thrust gauge', mxNum(R.zweig, 3), 'from <0.40 to >0.615 in 10 days = thrust', R.zweig > 0.615 ? 'up' : R.zweig < 0.4 ? 'down' : '')}</div>
+    ${t('S&P 500 advancing, 10-day avg', mxNum(100 * (R.adv10 ?? R.zweig), 1) + '%', 'average share of S&P 500 stocks rising; not the Zweig Breadth Thrust, which uses NYSE issues')}</div>
     <div id="mxDrill"></div>
     <div class="grid g2" style="margin-top:12px"><div class="card"><h2>Signals</h2><div class="kv">
-      <div>Last breadth thrust<b class="${R.thrustRecent ? 'up' : ''}">${R.thrusts && R.thrusts.length ? dshort(R.thrusts[R.thrusts.length - 1]) : 'none in 2.5 yrs'}</b></div>
       <div>90% down days (recent)<b>${(R.dn90 || []).slice(-4).map(dshort).join(', ') || '—'}</b></div><div>90% up days (recent)<b>${(R.up90 || []).slice(-4).map(dshort).join(', ') || '—'}</b></div></div>
-      <p class="tiny muted">A 90% down day (90%+ of volume in falling stocks) marks panic selling; a 90% up day soon after — or a breadth thrust — has historically marked durable lows. ${R.members} current S&P 500 members (today's list, so older history has a small survivor bias).</p></div>
+      <p class="tiny muted">A 90% down day (90%+ of volume in falling stocks) marks panic selling; a 90% up day soon after has historically marked durable lows. ${R.members} current S&P 500 members (today's list, so older history has a small survivor bias).</p></div>
       <div class="card"><h2>Confirmation checks <span class="tiny muted">last 20 days</span></h2><div class="kv">
         <div>Equal-weight (RSP) vs S&P (SPY)<b class="${cls(cr.ew)}">${mxPP(cr.ew)}</b></div><div>High yield (HYG)<b class="${cls(cr.hyg20)}">${mxPP(cr.hyg20)}</b></div>
         <div>Investment grade (LQD)<b class="${cls(cr.lqd20)}">${mxPP(cr.lqd20)}</b></div><div>S&P 500 (SPY)<b class="${cls(cr.spy20)}">${mxPP(cr.spy20)}</b></div>
@@ -13577,10 +13576,10 @@ const FIND = [
   ['New 52-week highs / lows', 'Market mechanics › Breadth & credit', '#/mechanics/breadth', 'new highs new lows 52 week nh nl breadth', { h: 'New 52-wk highs / lows', ls: { 'dmwp:mxdr': 'hl' } }],
   ['McClellan oscillator', 'Market mechanics › Breadth & credit', '#/mechanics/breadth', 'mcclellan summation overbought oversold breadth momentum', { h: 'McClellan oscillator' }],
   ['Up volume % / 90% days', 'Market mechanics › Breadth & credit', '#/mechanics/breadth', 'up volume down volume 90 percent day panic selling capitulation breadth', { h: 'Up volume', ls: { 'dmwp:mxdr': 'uv' } }],
-  ['Zweig breadth thrust', 'Market mechanics › Breadth & credit', '#/mechanics/breadth', 'zweig thrust breadth thrust signal', { h: 'Zweig thrust gauge' }],
+  ['S&P 500 advancing, 10-day average (not the Zweig thrust)', 'Market mechanics › Breadth & credit', '#/mechanics/breadth', 'zweig breadth thrust percent advancing 10 day average', { h: 'S&P 500 advancing, 10-day avg' }],
   ['Equal-weight vs cap-weight (RSP/SPY)', 'Market mechanics › Breadth & credit', '#/mechanics/breadth', 'rsp spy equal weight cap weight participation concentration breadth', { h: 'Equal-weight ÷ cap-weight' }],
   ['High yield vs Treasuries (HYG/IEF) & credit checks', 'Market mechanics › Breadth & credit', '#/mechanics/breadth', 'credit spreads junk bonds high yield hyg ief lqd investment grade confirmation', { h: 'High yield ÷ Treasuries' }],
-  ['Breadth signals (90% days, last thrust)', 'Market mechanics › Breadth & credit', '#/mechanics/breadth', 'breadth signals 90 down day 90 up day thrust', { h: 'Signals' }],
+  ['Breadth signals (90% days)', 'Market mechanics › Breadth & credit', '#/mechanics/breadth', 'breadth signals 90 down day 90 up day', { h: 'Signals' }],
   // ---- Charts
   ['15-minute chart (1-minute candles)', 'Charts › 15 min', '#/chart', '15 minute 15m 15min one minute 1 minute candles intraday zoom close-up chart', { ls: { 'dmwp:chart': { range: '15 min' } } }],
   ['Hourly chart (5-minute candles)', 'Charts › 1 hour', '#/chart', 'hourly hour 1h 60 minute five minute 5 minute candles intraday zoom close-up chart', { ls: { 'dmwp:chart': { range: '1 hour' } } }],
@@ -14016,7 +14015,7 @@ function setupSearch() {
    A home-screen (Add to Home Screen) copy of the site keeps its own cached page and has no pull-to-refresh, so after a
    deploy it can keep showing the old version. build.py stamps BUILD into the page and writes version.json; when they
    differ the bar offers a reload with ?v=<build>, which forces a fresh copy of the page. */
-const BUILD = "94310a6fd9";
+const BUILD = "2e702387ff";
 const UPD = {
   shown: false, last: 0, latest: null,
   async check(force) {

@@ -9,7 +9,7 @@ Writes data/market/mechanics.json (plus small state files it grows day by day):
   cot      CFTC Commitments of Traders (weekly): speculator net positioning and its 3-year percentile
   flows    ETF shares outstanding day over day -> creations / redemptions (history builds from the first run)
   breadth  S&P 500 members: % above 20/50/200-day averages, new highs/lows, advance/decline line, McClellan,
-           up/down volume, 90% days, Zweig breadth thrust; RSP vs SPY; credit (HYG, LQD) vs SPY
+           up/down volume, 90% days, 10-day average share advancing; RSP vs SPY; credit (HYG, LQD) vs SPY
   putcall  Cboe daily put/call ratios (free Cboe market statistics, ~1 year kept) with percentiles
   cal      options expirations, VIX expirations, month/quarter ends, estimated pension rebalance,
            buyback blackout share of the S&P 500 (today and the next 60 days), turn-of-month seasonality
@@ -293,9 +293,7 @@ def score_parts(m):
     b = m.get("breadth") or {}
     if b.get("pct50") is not None:
         p = b["pct50"]
-        if b.get("thrustRecent"):
-            add("Breadth", 2, f"Breadth thrust on {b['thrustRecent']}: one of the strongest historical buy signals.")
-        elif p < 20:
+        if p < 20:
             add("Breadth", 1, f"Only {p:.0f}% of S&P 500 stocks above their 50-day average: washed out, usually near a low.")
         elif p < 40:
             add("Breadth", -1, f"{p:.0f}% of stocks above their 50-day average: weak participation.")
@@ -727,20 +725,16 @@ def build_breadth(today):
         s += x; ad.append(s)
     br = [a / (a + d) if a + d else None for a, d in zip(adv, dec)]
     z = ema(br, 10)
-    thrusts = []
-    for i in range(10, N):
-        if z[i] is not None and z[i] > 0.615 and min(x for x in z[i - 10:i + 1] if x is not None) < 0.40:
-            if not thrusts or D[thrusts[-1]] < i - 20:
-                thrusts.append(dates[i])
+    # S&P 500 members only, so this is NOT the Zweig Breadth Thrust (NYSE advancing / declining issues): no thrust signal
+    # may be read from it. Used as one, it called false thrusts (2024-07-16, 2026-12-24) and missed the real one (2025-04-24).
     dn90 = [dates[i] for i in range(N) if upv[i] + dnv[i] and dnv[i] / (upv[i] + dnv[i]) >= 0.9]
     up90 = [dates[i] for i in range(N) if upv[i] + dnv[i] and upv[i] / (upv[i] + dnv[i]) >= 0.9]
     n = 260
     out = {"members": len(H), "asOf": dates[-1], "stocks": stocks, "pct20": p20[-1], "pct50": p50[-1], "pct200": p200[-1], "nh": nh[-1], "nl": nl[-1], "adv": adv[-1], "dec": dec[-1],
-           "upvPct": round(100 * upv[-1] / (upv[-1] + dnv[-1]), 1) if upv[-1] + dnv[-1] else None, "mcc": r2(mcc[-1], 1), "zweig": r2(z[-1], 3),
-           "thrusts": thrusts, "dn90": dn90[-20:], "up90": up90[-20:],
-           "thrustRecent": next((d for d in reversed(thrusts) if D[d] >= N - 15), None),
+           "upvPct": round(100 * upv[-1] / (upv[-1] + dnv[-1]), 1) if upv[-1] + dnv[-1] else None, "mcc": r2(mcc[-1], 1), "adv10": r2(z[-1], 3),
+           "dn90": dn90[-20:], "up90": up90[-20:],
            "s": {"d": dates[-n:], "p20": p20[-n:], "p50": p50[-n:], "p200": p200[-n:], "nh": nh[-n:], "nl": nl[-n:], "ad": ad[-n:], "mcc": [r2(x, 1) for x in mcc[-n:]],
-                 "zw": [r2(x, 3) for x in z[-n:]]}}
+                 "adv10": [r2(x, 3) for x in z[-n:]]}}
     # equal weight vs cap weight, credit vs stocks
     try:
         P = fmp.pmap(lambda t: eod(t, (today - dt.timedelta(days=400)).isoformat()), ["SPY", "RSP", "HYG", "LQD", "IEF"], workers=5)
