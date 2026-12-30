@@ -398,7 +398,7 @@ async function vWatch() {
     const heatOf = (ci, v) => { if (!view.heat || !isNum(v) || !HEAT.includes(cols[ci].k)) return ''; const vs = colVals[ci]; if (vs.length < 3) return ''; let p = vs.indexOf(v) / (vs.length - 1) - 0.5; if (LOWER.has(cols[ci].id)) p = -p; return ` style="background:${p >= 0 ? `rgba(31,138,76,${(p * 0.55).toFixed(2)})` : `rgba(192,57,43,${(-p * 0.55).toFixed(2)})`}"`; };
     const label = c => (view.labels && view.labels[c.id]) || c.l.replace(' vs bm', ' vs ' + bench.replace('^', ''));
     const hdr = `<tr><th class="sort l stick" data-k="t">Ticker${sort.k === 't' ? (sort.d > 0 ? ' ▲' : ' ▼') : ''}</th>${cols.map(c => `<th class="sort ${c.k === 'txt' || c.k === 'note' ? 'l' : ''}" data-k="${c.id}" title="${esc(c.desc)}">${esc(label(c))}${sort.k === c.id ? (sort.d > 0 ? ' ▲' : ' ▼') : ''}</th>`).join('')}<th></th></tr>`;
-    const body = data.map(({ t, x, vals }) => `<tr class="click" data-t="${esc(t)}"><td class="stick">${tkLink(t)}<span class="nm">${esc((nameOf(t) || (pending(t) ? 'loading…' : '')).slice(0, 34))}</span></td>${vals ? cols.map((c, i) => { const h = wlCell(c, vals[i], x); const hs = heatOf(i, vals[i]); return hs ? h.replace('<td', '<td' + hs) : h; }).join('') : `<td colspan="${cols.length}" class="txt l muted">${pending(t) ? 'Loading data…' : 'No price data'}</td>`}<td><button class="btn sm ghost" data-rm="${esc(t)}" title="Remove from list">✕</button></td></tr>`).join('');
+    const body = data.map(({ t, x, vals }) => `<tr data-t="${esc(t)}"><td class="stick">${tkLink(t)}<span class="nm">${esc((nameOf(t) || (pending(t) ? 'loading…' : '')).slice(0, 34))}</span></td>${vals ? cols.map((c, i) => { const h = wlCell(c, vals[i], x); const hs = heatOf(i, vals[i]); return hs ? h.replace('<td', '<td' + hs) : h; }).join('') : `<td colspan="${cols.length}" class="txt l muted">${pending(t) ? 'Loading data…' : 'No price data'}</td>`}<td><button class="btn sm ghost" data-rm="${esc(t)}" title="Remove from list">✕</button></td></tr>`).join('');
     // summary rows: average & median of each numeric column
     const stat = (f) => cols.map((c, i) => { const vs = data.map(r => r.vals && r.vals[i]).filter(isNum); if (!vs.length || !['pct', 'pctn', 'x', 'x1', 'w', 'rsi', 'big$', 'int'].includes(c.k)) return '<td></td>'; return wlCell(c, f(vs), { o: {} }); }).join('');
     const avg = a => a.reduce((x, y) => x + y, 0) / a.length, med = a => { const s = [...a].sort((x, y) => x - y), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
@@ -406,13 +406,12 @@ async function vWatch() {
     const benchRow = B && view.cols.some(id => WCOL[id] && WCOL[id].g === 'Returns') ? (() => { const x = { t: bench, o: benchCalc, q: Bq, m: metaOf(bench), L: B, tr, B, note: {} }; return `<tr class="bm"><td class="stick txt">${esc(bench.replace('^', ''))} <span class="muted tiny">benchmark</span></td>${cols.map(c => { let v = null; if (c.g === 'Returns' || c.g === 'Calendar years' || c.g === 'Risk' && !/beta3|corr3|r2|te3|upcap|dncap/.test(c.id)) { try { v = c.get(x); } catch (e) { } return wlCell(c, v, x); } return '<td></td>'; }).join('')}<td></td></tr>`; })() : '';
     $('#wlT').innerHTML = hdr + body + benchRow + foot;
     $$('#wlT th.sort').forEach(th => th.onclick = () => { const k = th.dataset.k; LS.set(sortKey, { k, d: sort.k === k ? -sort.d : (k === 't' ? 1 : -1) }); draw(); });
-    $$('#wlT tr.click').forEach(tr => tr.onclick = async e => {
+    $$('#wlT tr[data-t]').forEach(tr => tr.onclick = async e => {
       const ed = e.target.closest('[data-edit]'); const t = tr.dataset.t;
       if (ed) { wl.notes = wl.notes || {}; const nt = wl.notes[t] = wl.notes[t] || {};
         if (ed.dataset.edit === 'note') { const v = await ask(`Note for ${t}`, nt.note || ''); if (v !== null) { nt.note = v; persist(); draw(); } }
         else { const v = await ask(`Target price for ${t}`, nt.target ?? ''); if (v !== null) { nt.target = v === '' ? null : +String(v).replace(/[$,]/g, ''); persist(); draw(); } }
-        return; }
-      if (e.target.dataset.rm || e.target.closest('a')) return; openT(t);
+      }
     });
     if (wl.virtual) $$('#wlT [data-rm]').forEach(b => b.remove());
     $$('[data-rm]').forEach(b => b.onclick = e => { e.stopPropagation(); wl.tickers = wl.tickers.filter(x => x !== b.dataset.rm); saveWS(); vWatch(); });
