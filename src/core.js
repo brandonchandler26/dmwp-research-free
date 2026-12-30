@@ -1759,6 +1759,42 @@ function irsValue(s, acts, cal, ds, kind, basis = null) {   // basis: price per 
   return { fmv: (b * mB + a * mA) / (a + b), method: `${_idx(C, ds) >= 0 ? 'No sales of this security that day' : 'Not a trading day'} — weighted average of the means on ${B.d} and ${A.d}, weighted inversely by trading days (${a === b ? 'equal weights' : `${fmtN(a)} before, ${fmtN(b)} after`}) — Reg. §20.2031-2(b)(1)`, used: [{ ...B, mean: mB, w: b / (a + b) }, { ...A, mean: mA, w: a / (a + b) }], factor: B.f };
 }
 const fmtN = x => Number.isInteger(x) ? String(x) : x.toFixed(1);
+/* A line's value in whole cents (half a cent rounds up), so the total adds up the way an estate valuation report's does */
+const cents = v => Math.round(v * 100 + 1e-6) / 100;
+/* Official figures typed from an estate valuation report replace the feed's. o = {h, l} (mean) or {p} (price per share); blanks keep ours. */
+function officialValue(v, o) {
+  const has = x => isNum(x) && x > 0; if (!o || !(has(o.h) || has(o.l) || has(o.p))) return v;
+  if (has(o.p)) return { ...v, err: null, fmv: o.p, official: true, method: 'Official price per share, typed in', used: [], feed: v };
+  const u = v.used && v.used.length === 1 ? v.used[0] : {}, h = has(o.h) ? o.h : u.h, l = has(o.l) ? o.l : u.l;
+  if (!has(h) || !has(l) || h < l) return { ...v, warn: 'The typed high and low do not work together (the high must be at or above the low), so they were ignored.' };
+  const mean = (h + l) / 2;
+  return { ...v, err: null, fmv: mean, official: true, used: [{ ...u, h, l, mean, w: 1 }], method: `Mean of the high and low — Reg. §20.2031-2(b)(1), using the official ${has(o.h) && has(o.l) ? 'high and low' : has(o.h) ? 'high (our low)' : 'low (our high)'} typed in`, feed: v };
+}
+/* Possible stray prints: a day's high (or low) made in a single minute, well away from every other minute of the regular session.
+   Flags only, never changes a value. m = 1-minute bars {ts, h, l}; returns [{side, px, next, min}] where next = the most extreme price in any other minute. */
+function strayPrints(m, day, hi, lo) {
+  const B = []; ((m && m.ts) || []).forEach((ts, i) => { const e = etParts(ts); if (e.date === day && e.min >= 570 && e.min < 960 && isNum(m.h[i]) && isNum(m.l[i])) B.push({ min: e.min, h: m.h[i], l: m.l[i] }); });
+  if (B.length < 60 || !isNum(hi) || !isNum(lo)) return [];
+  const rg = B.map(b => b.h - b.l).sort((a, b) => a - b), med = rg[rg.length >> 1], out = [];
+  const side = (k, px, sg) => {
+    const s = [...B].sort((a, b) => sg * (b[k] - a[k])), top = s[0], nx = s[1][k], gap = sg * (px - nx);
+    if (Math.abs(top[k] / px - 1) > .002) return;                      // the minute bars don't contain this price (split basis, other feed): nothing to say
+    if (gap / px >= .004 && gap >= 4 * med) out.push({ side: k === 'h' ? 'high' : 'low', px, next: nx, min: top.min });
+  };
+  side('h', hi, 1); side('l', lo, -1);
+  return out;
+}
+/* Bond and ultra-short mutual funds usually accrue income daily and pay it at month-end. For a fund whose payouts go ex at month-end,
+   estimate the income earned from the 1st through the date of death: the payout that later covered that month if it is on file, else last month's daily rate. */
+function fundAccrual(acts, ds) {
+  const D0 = ((acts && acts.divs) || []).filter(([d, a]) => a > 0), dim = d => new Date(Date.UTC(+d.slice(0, 4), +d.slice(5, 7), 0)).getUTCDate();
+  const ends = D0.filter(([d]) => +d.slice(8, 10) >= dim(d) - 3), mon = d => +d.slice(0, 4) * 12 + +d.slice(5, 7), M = mon(ds);
+  const by = new Map(ends.map(([d, a]) => [mon(d), [d, a]]));
+  if (![1, 2, 3, 4].every(k => by.has(M - k))) return null;             // not a monthly, month-end payer
+  const own = by.get(M), day = +ds.slice(8, 10); if (own && own[0] <= ds) return null;   // that month's payout already went ex
+  const src = own || by.get(M - 1), f = splitFactorAfter(acts, ds);
+  return { amt: src[1] * f / dim(src[0]) * day, days: day, from: src[0], known: !!own };
+}
 /* alternate valuation date: six months after death (same day of the month, or the last day if that month is shorter) */
 function avdDate(ds) { return _shiftD(ds, -6); }
 /* dividends that went ex within the 45 days before death (possible receivable per Reg. §20.2031-2(i)), per share as held on the

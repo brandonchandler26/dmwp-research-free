@@ -243,8 +243,9 @@ body.fs-lock{overflow:hidden}
 body.fs-lock header.top,body.fs-lock nav.bottom{visibility:hidden}
 @media(max-width:720px){.fs-on{padding-top:calc(max(12px, env(safe-area-inset-top)) + 50px)!important}}
 tr.dodnote td{padding-top:0;padding-bottom:12px;color:var(--muted);border-top:none}
+@media screen and (max-width:720px){.dodnote .dn{position:sticky;left:6px;max-width:calc(100vw - 64px)}}
 #ddTbl tr:not(.dodnote):not(:first-child) td{border-bottom:none}
-@media print{nav.side,header.top,#hTabs,.card:has(#ddH){display:none!important}.dodprint{border:none}}
+@media print{.dodof,nav.side,header.top,#hTabs,.card:has(#ddH){display:none!important}.dodprint{border:none}}
 
 .imZone{border:1.5px dashed var(--line);border-radius:10px;padding:10px 12px;margin-bottom:10px;font-size:13px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;background:var(--panel2)}
 .imZone.drag{border-color:var(--accent);background:var(--panel)}
