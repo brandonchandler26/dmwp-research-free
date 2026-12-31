@@ -10366,7 +10366,8 @@ function gexCompute(C, S, now = Date.now()) {
     net += sgn(c) * v;
   }
   const strikes = [...byK.values()].sort((a, b) => a.k - b.k).map(s => ({ ...s, net: s.call - s.put }));
-  // walls: the strike with the most call gamma at/above spot (resistance) and the most put gamma at/below spot (support)
+  // walls: the strike with the most call gamma at/above spot and the most put gamma at/below spot. Whether a wall slows or
+  // speeds up a move depends on the dealers' side there (gexSide), so it is never labelled plain support/resistance
   const callWall = strikes.filter(s => s.k >= S && s.call > 0).reduce((a, s) => !a || s.call > a.call ? s : a, null);
   const putWall = strikes.filter(s => s.k <= S && s.put > 0).reduce((a, s) => !a || s.put > a.put ? s : a, null);
   // gamma profile: total dealer gamma if the underlying moved to each price (same OI, IVs and time)
@@ -10496,6 +10497,63 @@ function gexProfileNote(G, crossA, crossN, pn) {
   return `<p class="tiny" style="margin:6px 0 2px">${legend}</p><p class="tiny muted">${parts.join(' ')}</p>`;
 }
 
+/* Which side dealers are on at one strike: 'long' (they hedge against the move), 'short' (they hedge with it), 'even'
+   (calls and puts nearly cancel, under 10% of the gross) or null when the source has no row for that strike. */
+function gexSide(G, k) {
+  const s = isNum(k) ? G.strikes.find(x => x.k === k) : null;
+  if (!s || !isNum(s.net)) return null;
+  const gross = Math.abs(s.call) + Math.abs(s.put);
+  if (!(gross > 0) || Math.abs(s.net) < 0.1 * gross) return 'even';
+  return s.net > 0 ? 'long' : 'short';
+}
+const GEX_WALL_TXT = {
+  put: { long: 'dealers long: tends to cushion a drop', short: 'dealers short: a break below can speed up selling', even: 'dealers near even: little effect either way' },
+  call: { long: 'dealers long: tends to slow a rally', short: 'dealers short: a break above can speed up buying', even: 'dealers near even: little effect either way' },
+};
+function gexWallHTML(G, kind) {
+  const w = kind === 'put' ? G.putWall : G.callWall, side = w ? gexSide(G, w.k) : null;
+  return `<div>${kind === 'put' ? 'Put' : 'Call'} wall<b>${w ? fmt.p(w.k, 0) : '—'}</b>${w ? `<span class="tiny ${side === 'long' ? 'up' : side === 'short' ? 'down' : 'muted'}">${side ? GEX_WALL_TXT[kind][side] : 'dealer side not provided'}</span>` : ''}</div>`;
+}
+/* The flip: the source's own level, else the nearest zero crossing of the profile. With no crossing, say how far the
+   profile was checked; with no profile, say it is missing (it used to read "outside ±5%" in that case too). */
+function gexFlipInfo(G) {
+  if (isNum(G.flip) && G.flip > 0) return { k: G.flip, src: 'level' };
+  const pts = (G.grid || []).map((x, i) => [x, G.prof[i]]).filter(p => isNum(p[0]) && isNum(p[1]));
+  if (pts.length < 3 || !(G.S > 0) || !pts.some(p => p[1] !== 0)) return { k: null, src: 'missing' };
+  const c = gexCrossings(pts.map(p => p[0]), pts.map(p => p[1]), G.S);
+  if (c.length) return { k: c[0], src: 'profile' };
+  return { k: null, src: 'none', lo: pts[0][0], hi: pts[pts.length - 1][0], side: pts.some(p => p[1] > 0) ? 'long' : 'short' };
+}
+function gexFlipHTML(G) {
+  const F = gexFlipInfo(G), d = F.k && G.S ? (F.k / G.S - 1) * 100 : null;
+  const sub = F.src === 'profile' ? 'read from the profile, all expirations' : F.src === 'none' ? `net ${F.side} from ${fmt.p(F.lo, 0)} to ${fmt.p(F.hi, 0)}, all strikes together` : F.src === 'missing' ? 'the source sent no flip or profile' : '';
+  return `<div>Gamma flip level<b>${F.k ? fmt.p(F.k) + (isNum(d) ? ` <span class="tiny ${cls(-d)}">${mxPP(d, 1)}</span>` : '') : F.src === 'none' ? 'none in range' : 'not provided'}</b>${sub ? `<span class="tiny muted">${sub}</span>` : ''}</div>`;
+}
+/* Large short-gamma strikes near the price: within 2% of spot, at least a quarter the size of the biggest strike;
+   the two largest on each side. */
+function gexNearShort(G) {
+  if (!(G.S > 0)) return [];
+  const mx = Math.max(0, ...G.strikes.map(s => Math.abs(s.net)));
+  const near = G.strikes.filter(s => s.net < 0 && gexSide(G, s.k) === 'short' && Math.abs(s.k / G.S - 1) <= 0.02 && -s.net >= mx * 0.25).sort((a, b) => a.net - b.net);
+  return [...near.filter(s => s.k <= G.S).slice(0, 2), ...near.filter(s => s.k > G.S).slice(0, 2)].sort((a, b) => a.k - b.k);
+}
+function gexShortNote(G, days) {
+  const N = gexNearShort(G); if (!N.length) return '';
+  const one = s => `<b>${fmt.p(s.k, s.k % 1 ? 1 : 0)}</b> (${gexBn(s.net)}, ${Math.abs((s.k / G.S - 1) * 100).toFixed(1)}% ${s.k <= G.S ? 'below' : 'above'} spot)`;
+  const lo = N.some(s => s.k <= G.S), hi = N.some(s => s.k > G.S);
+  const what = lo && hi ? 'A break through either one can speed up the move' : lo ? 'A drop through can speed up the selling' : 'A rally through can speed up the buying';
+  const exp = days === '0' ? ' These options expire today: gamma at a strike jumps if price gets close late in the day, then is gone after the close.'
+    : G.zeroDte >= 0.1 ? ` ${mxNum(G.zeroDte * 100, 0)}% of all gamma expires today, so these can change fast. Tap "Today (0DTE)" to see only what expires today.` : '';
+  return `<div class="notice warn" id="gxShort" style="margin-top:8px"><b>Short-gamma strike${N.length > 1 ? 's' : ''} close by:</b> ${N.map(one).join(', ')}. ${what}${G.net >= 0 ? ', even though total gamma is long' : ''}.${exp}</div>`;
+}
+/* Headline: the total for the expirations chosen, never a statement about any one strike */
+function gexHeadHTML(G, days, asOf) {
+  const pos = G.net >= 0, scope = days === '0' ? 'options expiring today' : days === '7' ? 'expirations in the next week' : days === '45' ? 'expirations in the next 45 days' : 'all expirations';
+  return `<div class="p ${pos ? 'up' : 'down'}" style="font-size:24px;font-weight:700">${pos ? 'Net long gamma — moves dampened overall' : 'Net short gamma — moves amplified overall'}</div><p class="tiny muted" style="margin:2px 0 0">All strikes added together, ${scope}${asOf ? ', as of ' + esc(asOf) : ''}. One strike can still go the other way.</p>`;
+}
+const GEX_HOW = 'The flip is the price where dealers\' <b>total</b> gamma changes sign. Above it they hedge against the move (sell rallies, buy dips) and the market tends to grind; below it they hedge with the move (sell drops, buy rallies), the setup for air pockets <i>and</i> squeezes. A wall is just the strike with the most put or call gamma; whether it slows or speeds up a move depends on the dealers\' side at that strike.';
+const gexSum = G => ({ net: G.net, flip: gexFlipInfo(G).k, S: G.S, cw: G.callWall && G.callWall.k, pw: G.putWall && G.putWall.k, cwS: G.callWall ? gexSide(G, G.callWall.k) : null, pwS: G.putWall ? gexSide(G, G.putWall.k) : null });
+
 const gexBn = v => isNum(v) ? (v < 0 ? '−$' : '$') + (Math.abs(v) / 1e9).toFixed(2) + 'B' : '—';
 async function mxGex(B) {
   const st = Object.assign({ sym: 'SPY', days: '45', src: '' }, LS.get('dmwp:gex', {}));
@@ -10519,17 +10577,16 @@ async function mxGex(B) {
       if (!R.C.length) { out.innerHTML = '<div class="notice">No contracts came back. Check that your Massive plan includes options snapshots.</div>'; return; }
       const G = gexCompute(R.C, R.S);
       const oi = st.days === '45' ? gexOiStore(st.sym, R.C) : null;
-      LS.set('dmwp:gexsum', { at: R.at, sym: st.sym, net: G.net, flip: G.flip, S: G.S, cw: G.callWall && G.callWall.k, pw: G.putWall && G.putWall.k, days: st.days, src: 'Massive' });
-      const pos = G.net >= 0, dFlip = G.flip ? (G.flip / G.S - 1) * 100 : null;
+      LS.set('dmwp:gexsum', { at: R.at, sym: st.sym, ...gexSum(G), days: st.days, src: 'Massive' });
       const oiRows = oi && oi.prev ? Object.keys({ ...oi.cur.p, ...oi.prev.p }).map(k => ({ k: +k, now: oi.cur.p[k] || 0, was: oi.prev.p[k] || 0 })).map(r => ({ ...r, ch: r.now - r.was })).filter(r => r.ch).sort((a, b) => Math.abs(b.ch) - Math.abs(a.ch)).slice(0, 12) : null;
       out.innerHTML = `<div class="grid g2"><div class="card"><h2>${esc(st.sym)} dealer gamma <span class="tiny muted">${new Date(R.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} · ${G.n.toLocaleString()} contracts</span></h2>
-          <div class="p ${pos ? 'up' : 'down'}" style="font-size:24px;font-weight:700">${pos ? 'Long gamma — moves dampened' : 'Short gamma — moves amplified'}</div>
+          ${gexHeadHTML(G, st.days, new Date(R.at).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' }))}
           <div class="kv" style="margin-top:8px"><div>Spot<b>${fmt.p(G.S)}</b></div><div>Net gamma ($ per 1% move)<b class="${cls(G.net)}">${gexBn(G.net)}</b></div>
-            <div>Gamma flip level<b>${G.flip ? fmt.p(G.flip) + ` <span class="tiny ${cls(-dFlip)}">${mxPP(dFlip, 1)}</span>` : 'outside ±8%'}</b></div>
-            <div>Call wall (resistance)<b>${G.callWall ? fmt.p(G.callWall.k, 0) : '—'}</b></div><div>Put wall (support)<b>${G.putWall ? fmt.p(G.putWall.k, 0) : '—'}</b></div>
+            ${gexFlipHTML(G)}
+            ${gexWallHTML(G, 'call')}${gexWallHTML(G, 'put')}
             <div>Put/call open interest<b>${mxNum(G.pcOI)}</b></div><div>Expiring today (0DTE) share<b>${mxNum(G.zeroDte * 100, 0)}%</b></div>
-            <div>Max pain, ${G.maxPain ? dshort(G.maxPain.exp) : ''}<b>${G.maxPain ? fmt.p(G.maxPain.k, 0) : '—'}</b></div></div>
-          <p class="tiny muted">Above the flip, dealers hedge against the move (sell rallies, buy dips) and the market tends to grind. Below it they hedge with the move (sell into drops, buy into rips) — the setup for air pockets <i>and</i> squeezes. Large put open interest near spot can turn into a squeeze fuel once those puts are closed. Assumes customers are long puts and short calls (standard GEX convention); real dealer positioning differs.</p></div>
+            <div>Max pain, ${G.maxPain ? dshort(G.maxPain.exp) : ''}<b>${G.maxPain ? fmt.p(G.maxPain.k, 0) : '—'}</b></div></div>${gexShortNote(G, st.days)}
+          <p class="tiny muted">${GEX_HOW} Large put open interest near spot can turn into a squeeze fuel once those puts are closed. Assumes customers are long puts and short calls (standard GEX convention); real dealer positioning differs.</p></div>
         <div class="card"><h2>Gamma profile <span class="tiny muted">total dealer gamma if ${esc(st.sym)} moved</span></h2>${gexProfileSVG(G)}</div></div>
         <div class="grid g2"><div class="card"><h2>Net gamma by strike <span class="tiny muted">±4% of spot</span></h2>${gexBarsSVG(G)}<p class="tiny muted">Green = call-heavy strikes (dealers long gamma: price tends to stall/pin there). Red = put-heavy (dealers short gamma: moves accelerate through them).</p></div>
           <div class="card"><h2>Gamma by expiration</h2>${tbl(['*Expiration', 'Share of gamma', '$ per 1%'], G.exps.slice(0, 12).map(e => tr([dshort(e.d), `<b>${mxNum(e.share * 100, 0)}%</b>`, gexBn(e.v)])))}<p class="tiny muted">A big share in one expiration means the hedging support (or pressure) disappears after it — often why markets move freely the week after monthly expiration.</p></div></div>
@@ -10584,21 +10641,21 @@ async function tyGexDraw(st, out) {
     const { G, at, cached } = await tyGexLoad(sym, st.days);
     if (!$('#gxOut') || st.sym !== sym) return;
     if (!G.strikes.length) { out.innerHTML = `<div class="notice">Tradytics returned no strikes for ${esc(sym)}${st.days === '0' ? ' expiring today (try "1 week")' : ''}.</div>`; return; }
-    LS.set('dmwp:gexsum', { at, sym, net: G.net, flip: G.flip, S: G.S, cw: G.callWall && G.callWall.k, pw: G.putWall && G.putWall.k, days: st.days, src: 'Tradytics', date: G.date });
-    const pos = G.net >= 0, dFlip = G.flip && G.S ? (G.flip / G.S - 1) * 100 : null;
+    LS.set('dmwp:gexsum', { at, sym, ...gexSum(G), days: st.days, src: 'Tradytics', date: G.date });
+    const asOf = [G.date ? new Date(G.date + 'T12:00:00').toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }) : '', G.time ? new Date(G.time).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : ''].filter(Boolean).join(', ');
     const today = new Date().toLocaleDateString('en-CA', { timeZone: 'America/New_York' });
     const sess = G.date ? `session ${dshort(G.date)}` : '';
     const wd = new Date().toLocaleDateString('en-US', { timeZone: 'America/New_York', weekday: 'short' }), stale = G.date && G.date < today && !['Sat', 'Sun'].includes(wd) && (typeof isHoliday !== 'function' || !isHoliday(today));
     out.innerHTML = `<div class="grid g2"><div class="card"><h2>${esc(sym)} dealer gamma <span class="tiny muted">Tradytics · ${esc(sess)}${G.time ? ' · model run ' + esc(new Date(G.time).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })) : ''} · ${G.n.toLocaleString()} strikes</span></h2>
-        <div class="p ${pos ? 'up' : 'down'}" style="font-size:24px;font-weight:700">${pos ? 'Long gamma — moves dampened' : 'Short gamma — moves amplified'}</div>
+        ${gexHeadHTML(G, st.days, asOf)}
         <div class="kv" style="margin-top:8px"><div>Spot<b>${G.S ? fmt.p(G.S) : '—'}</b></div><div>Net gamma ($ per 1% move)<b class="${cls(G.net)}">${gexBn(G.net)}</b></div>
-          <div>Gamma flip level<b>${G.flip ? fmt.p(G.flip) + (isNum(dFlip) ? ` <span class="tiny ${cls(-dFlip)}">${mxPP(dFlip, 1)}</span>` : '') : 'outside ±5%'}</b></div>
+          ${gexFlipHTML(G)}
           ${G.nearFlip ? `<div>Flip, next 6 days only<b>${fmt.p(G.nearFlip)}</b></div>` : ''}
-          <div>Call wall (resistance)<b>${G.callWall ? fmt.p(G.callWall.k, 0) : '—'}</b></div><div>Put wall (support)<b>${G.putWall ? fmt.p(G.putWall.k, 0) : '—'}</b></div>
+          ${gexWallHTML(G, 'call')}${gexWallHTML(G, 'put')}
           <div>Biggest + gamma strike<b>${G.majorPos ? fmt.p(G.majorPos.k, 0) : '—'}</b></div><div>Biggest − gamma strike<b>${G.majorNeg ? fmt.p(G.majorNeg.k, 0) : '—'}</b></div>
-          <div>Expiring today (0DTE) share<b>${mxNum(G.zeroDte * 100, 0)}%</b></div><div>Max pain<b>${G.maxPain ? fmt.p(G.maxPain.k, 0) : '—'}</b></div></div>
+          <div>Expiring today (0DTE) share<b>${mxNum(G.zeroDte * 100, 0)}%</b></div><div>Max pain<b>${G.maxPain ? fmt.p(G.maxPain.k, 0) : '—'}</b></div></div>${gexShortNote(G, st.days)}
         ${stale ? `<p class="tiny" style="color:#B7791F">Latest session Tradytics served is ${dshort(G.date)} — the free plan gives the previous session; Plus/Pro refresh every 5 minutes.</p>` : ''}
-        <p class="tiny muted">Above the flip, dealers hedge against the move (sell rallies, buy dips) and the market tends to grind. Below it they hedge with the move — the setup for air pockets <i>and</i> squeezes. Tradytics models dealer positions from trades tagged bought or sold over 66 sessions, rather than assuming customers are long puts and short calls (the Massive tab's convention), so the two sources can disagree. ${cached ? `Answer from ${new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} (kept 15 minutes). ` : ''}${esc(TY.useText())}.</p></div>
+        <p class="tiny muted">${GEX_HOW} Tradytics models dealer positions from trades tagged bought or sold over 66 sessions, rather than assuming customers are long puts and short calls (the Massive tab's convention), so the two sources can disagree. ${cached ? `Answer from ${new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} (kept 15 minutes). ` : ''}${esc(TY.useText())}.</p></div>
       <div class="card"><h2>Gamma profile <span class="tiny muted">total dealer gamma if ${esc(sym)} moved ±5%</span></h2>${G.prof.length > 2 ? gexProfileSVG(G) : '<p class="small muted">No profile came back for this ticker.</p>'}</div></div>
       <div class="grid g2"><div class="card"><h2>Net gamma by strike <span class="tiny muted">±4% of spot</span></h2>${G.S ? gexBarsSVG(G) : ''}<p class="tiny muted">Green = dealers long gamma at that strike (price tends to stall/pin there). Red = dealers short gamma (moves accelerate through them).</p></div>
         <div class="card"><h2>Gamma by expiration</h2>${G.exps.length ? tbl(['*Expiration', 'Share of gamma', '$ per 1%'], G.exps.slice(0, 12).map(e => tr([dshort(e.d), `<b>${mxNum(e.share * 100, 0)}%</b>`, gexBn(e.v)]))) : '<p class="small muted">No expiry breakdown came back.</p>'}<p class="tiny muted">A big share in one expiration means the hedging support (or pressure) disappears after it.</p></div></div>
@@ -10964,7 +11021,7 @@ function mxGexCard() {
   if (!MV.on() && !TY.on()) return `<div class="card"><h2>Dealer gamma <span class="tiny muted">needs an options key</span></h2><p class="small">Add a Tradytics (free plan works) or Massive key in <a href="#/settings">Settings</a> to see whether dealers are long gamma (moves dampened) or short gamma (moves amplified), the flip level, call/put walls and unusual options flow on the <a href="#/mechanics/gex">Dealer gamma</a> tab.</p></div>`;
   if (!g) return `<div class="card"><h2>Dealer gamma</h2><p class="small"><a href="#/mechanics/gex">Open the Dealer gamma tab →</a> to load the option chain.</p></div>`;
   const pos = g.net >= 0;
-  return `<div class="card"><h2>Dealer gamma <span class="tiny muted">${esc(g.sym)}${g.src ? ' · ' + esc(g.src) : ''} · loaded ${esc(new Date(g.at).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' }))}</span></h2><div class="kv"><div>Regime<b class="${pos ? 'up' : 'down'}">${pos ? 'Long gamma (dampened)' : 'Short gamma (amplified)'}</b></div><div>Flip level<b>${g.flip ? fmt.p(g.flip) : '—'}</b></div><div>Call wall<b>${g.cw ? fmt.p(g.cw, 0) : '—'}</b></div><div>Put wall<b>${g.pw ? fmt.p(g.pw, 0) : '—'}</b></div></div><p class="small"><a href="#/mechanics/gex">Refresh on the Dealer gamma tab →</a></p></div>`;
+  return `<div class="card"><h2>Dealer gamma <span class="tiny muted">${esc(g.sym)}${g.src ? ' · ' + esc(g.src) : ''} · loaded ${esc(new Date(g.at).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' }))}</span></h2><div class="kv"><div>Regime<b class="${pos ? 'up' : 'down'}">${pos ? 'Net long gamma (dampened)' : 'Net short gamma (amplified)'}</b></div><div>Flip level<b>${g.flip ? fmt.p(g.flip) : '—'}</b></div>${[['Call', 'cw', 'call'], ['Put', 'pw', 'put']].map(([n, k, t]) => `<div>${n} wall<b>${g[k] ? fmt.p(g[k], 0) : '—'}</b>${g[k] && GEX_WALL_TXT[t][g[k + 'S']] ? `<span class="tiny ${g[k + 'S'] === 'long' ? 'up' : g[k + 'S'] === 'short' ? 'down' : 'muted'}">${GEX_WALL_TXT[t][g[k + 'S']]}</span>` : ''}</div>`).join('')}</div><p class="small"><a href="#/mechanics/gex">Refresh on the Dealer gamma tab →</a></p></div>`;
 }
 
 /* ===== AI investment committee =====
@@ -14220,7 +14277,7 @@ function setupSearch() {
    A home-screen (Add to Home Screen) copy of the site keeps its own cached page and has no pull-to-refresh, so after a
    deploy it can keep showing the old version. build.py stamps BUILD into the page and writes version.json; when they
    differ the bar offers a reload with ?v=<build>, which forces a fresh copy of the page. */
-const BUILD = "81ca29c04b";
+const BUILD = "a11e407cd1";
 const UPD = {
   shown: false, last: 0, latest: null,
   async check(force) {
