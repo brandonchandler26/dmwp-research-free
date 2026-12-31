@@ -554,6 +554,33 @@ function extFresh(e) {
   let day = today; for (let i = 0; i < 6; i++) { const ms = etInstant(earlyCloseMin(day) || 960, day), wd = new Date(day + 'T12:00:00Z').getUTCDay(); if (wd >= 1 && wd <= 5 && !isHoliday(day) && ms <= now * 1000) return e.ts * 1000 >= ms - 60e3; day = addDays(day, -1); }
   return false;
 }
+/* Is this future's market trading at `now` (seconds)? CME: Sun–Fri 6 pm – 5 pm ET; the dollar index (ICE) opens at 8 pm, 6 pm on
+   Sunday. Closed all day on New Year's Day, Good Friday and Christmas; other exchange holidays and early-close days count as over at 1 pm. */
+function futOpen(t, now = Date.now() / 1000) {
+  const e = etParts(now), eve = e.min >= 1080, day = eve ? addDays(e.date, 1) : e.date, wd = new Date(day + 'T12:00:00Z').getUTCDay();
+  if (wd === 0 || wd === 6 || (e.min >= 1020 && !eve)) return false;
+  if (/\.NYB$/.test(t) && eve && e.min < 1200 && wd !== 1) return false;
+  if (isHoliday(day)) return !/-(01-01|12-25|12-24|12-26|12-31|01-02|03-\d\d|04-\d\d)$/.test(day) && (eve || e.min < 780);
+  return eve || e.min < (earlyCloseMin(day) || 1020);
+}
+/* A quote older than this while its market trades is not a live price (Dec 30, 2026: FMP's CME futures stopped at 9:35 pm CT
+   and the board still said "16 of 18 live" ten hours later). No verdict in a session's first 45 minutes. */
+const FUT_STALE = 45 * 60;
+const futStale = (t, ts, now = Date.now() / 1000) => futOpen(t, now) && futOpen(t, now - FUT_STALE) && !(ts && now - ts <= FUT_STALE);
+/* The futures board: the robot's rows with this browser's live FMP quotes (by symbol) laid over them. A stalled FMP quote
+   gives way to the robot's newer Yahoo backup. stale = no current price; stalled = FMP itself has stopped for that contract. */
+function futBoard(o, by, now = Date.now() / 1000) {
+  const at = Date.parse(o.at) / 1000, fut = o.fut.map(f => {
+    const r = f.fmp && by && by[f.fmp]; let x = f, fts = f.bak ? f.fmpTs : f.fmp ? f.ts : null, seen = at;
+    if (r && (r.volume || r.dayHigh !== r.dayLow || r.price !== r.previousClose)) {   // flat with no trades = not a live price
+      fts = r.timestamp; seen = now;
+      if (!(f.bak && futStale(f.t, fts, now) && (f.ts || 0) > (fts || 0))) x = { ...f, p: r.price, pc: r.previousClose ?? f.pc, ts: r.timestamp || f.ts, live: true, bak: false, src: 'FMP' };
+    }
+    return { ...x, stale: futStale(f.t, x.ts, now), stalled: !!f.fmp && futStale(f.t, fts, seen), fts };
+  });
+  const st = fut.filter(f => f.stalled && f.fts);
+  return { fut, live: fut.filter(f => f.live && !f.stale).length, bak: fut.filter(f => f.bak).length, stalled: fut.filter(f => f.stalled).length, since: st.length ? Math.max(...st.map(f => f.fts)) : null };
+}
 const Q = {
   queue: [], busy: false, last: {},
   async board() {

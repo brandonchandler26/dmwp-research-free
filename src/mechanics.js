@@ -263,7 +263,7 @@ async function mxLiveGap() {
   for (const t of ['ES=F', 'NQ=F']) {
     const el = $('#mxOn' + t[0]); if (!el || !O[t]) continue;
     const q = await Q.get(t).catch(() => null);
-    if (!q || !isNum(q.p) || !isNum(q.pc) || !mxFresh(q)) { el.innerHTML = `<span class="muted small">futures closed — live after ${etClock(1080)} Sun–Thu</span>`; continue; }
+    if (!q || !isNum(q.p) || !isNum(q.pc) || !mxFresh(q)) { el.innerHTML = futOpen(t) ? '<span class="muted small">no current futures quote</span>' : `<span class="muted small">futures closed — live after ${etClock(1080)} Sun–Thu</span>`; continue; }
     const r = (q.p / q.pc - 1) * 100, a = O[t].absMoves || [], pct = a.length ? Math.round(100 * a.filter(x => x <= Math.abs(r)).length / a.length) : null;
     el.innerHTML = `<span class="${cls(r)}">${mxPP(r)}</span> <span class="tiny muted">${isNum(pct) ? `bigger than ${pct}% of recent nights` : ''}</span>`;
   }

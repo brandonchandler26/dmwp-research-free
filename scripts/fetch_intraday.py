@@ -148,6 +148,9 @@ def fix_flat_futures(quotes, overnight=None):
         r = rows.get(t)
         if not r or not (t.endswith("=F") or t.endswith(".NYB")) or not isinstance(q, dict):
             continue
+        if r.get("bak") and r.get("p") and (r.get("ts") or 0) > (q.get("ts") or 0) + 45 * 60:   # FMP's futures feed stalled
+            q.update(p=r["p"], pc=r.get("pc"), ts=r["ts"], src="Yahoo, delayed (FMP futures feed stalled)"); n += 1
+            continue
         if not q.get("v") and q.get("h") == q.get("l") and q.get("p") == q.get("pc") and r.get("pc"):
             q["pc"] = r["pc"]; q["src"] = "FMP (last trade; prior settle from bars)"; n += 1
             if r.get("pNote") and r.get("p") and (r.get("ts") or 0) > (q.get("ts") or 0):

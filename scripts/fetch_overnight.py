@@ -1,7 +1,11 @@
 """Futures board for the Overnight & 24/7 page. FMP continuous contracts first (real-time), Yahoo for anything FMP lacks.
   data/overnight.json {at, fut:[{t, name, grp, p, pc, ts, spark:[...] }]}
 """
-from common import DATA, save_json, now_iso
+import datetime as dt
+import time
+from zoneinfo import ZoneInfo
+
+from common import DATA, load_json, save_json, now_iso
 import fmp
 
 FUTURES = [
@@ -40,8 +44,6 @@ def prior_settle(ts, closes, t):
     """The prior session's settlement from 15-minute bars (bar ts = bar start, New York time): the close of the bar that
     ends at the contract's settlement time on the trading day before the last bar's trading day. A bar after 18:00 New
     York belongs to the next trading day (CME's session starts at 18:00)."""
-    import datetime as dt
-    from zoneinfo import ZoneInfo
     ny = ZoneInfo("America/New_York")
     if not ts:
         return None, None
@@ -59,6 +61,66 @@ def prior_settle(ts, closes, t):
     if not best or target - (best[0] + 15 * 60) > 3 * 3600:
         return None, None
     return best[1], prev.isoformat()
+
+
+NY = ZoneInfo("America/New_York")
+STALE_S = 45 * 60          # same limit as futStale in src/core.js
+
+
+def fut_open(t, now, hol):
+    """Is this future trading at `now` (epoch s)? Same rules as futOpen in src/core.js. hol = {date: {closed, close}}."""
+    n = dt.datetime.fromtimestamp(now, NY)
+    m, eve = n.hour * 60 + n.minute, n.hour >= 18
+    day = n.date() + dt.timedelta(days=1 if eve else 0)
+    if day.weekday() >= 5 or (m >= 1020 and not eve):
+        return False
+    if t.endswith(".NYB") and eve and m < 1200 and day.weekday() != 0:      # ICE opens at 8 pm, 6 pm on Sunday
+        return False
+    h = hol.get(day.isoformat()) or {}
+    if h.get("closed"):      # shut for New Year, Good Friday and Christmas; a morning session on the others
+        return not (day.month in (3, 4) or (day.month, day.day) in {(1, 1), (1, 2), (12, 24), (12, 25), (12, 26), (12, 31)}) and (eve or m < 780)
+    return eve or m < (h.get("close") or 1020)
+
+
+def fut_stale(t, ts, now, hol):
+    return fut_open(t, now, hol) and fut_open(t, now - STALE_S, hol) and not (ts and now - ts <= STALE_S)
+
+
+def yahoo_quote(t):
+    """{p, pc, ts} from Yahoo's chart header, about 10 minutes delayed. Its futures bars come back empty and yfinance then
+    drops the time and the prior settle (checked from the robot, Dec 31, 2026), so the header is read directly."""
+    import requests
+    for host in ("query1", "query2"):
+        try:
+            r = requests.get(f"https://{host}.finance.yahoo.com/v8/finance/chart/{t}", params={"range": "1d", "interval": "15m"},
+                             headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
+            r.raise_for_status()
+            m = r.json()["chart"]["result"][0]["meta"]
+            p, ts, pc = m.get("regularMarketPrice"), m.get("regularMarketTime"), m.get("previousClose") or m.get("chartPreviousClose")
+            if p and ts:
+                return {"p": round(float(p), 6), "pc": round(float(pc), 6) if pc else None, "ts": int(ts)}
+        except Exception as e:  # noqa
+            print("yahoo quote fail", host, t, repr(e)[:120])
+    return None
+
+
+def back_up(rows, now, hol, quote=yahoo_quote):
+    """FMP's feed can stop while the market trades (Dec 30, 2026, 9:35 pm CT, most CME contracts). A stalled row takes Yahoo's
+    price, prior settle and time together, if Yahoo's is newer and its prior settle says it is the same contract. The row keeps
+    its FMP symbol and time (fmpTs), so the page goes back to FMP as soon as FMP does. Spot rows (euro, bitcoin, ether) stay."""
+    n = 0
+    for t, row in rows.items():
+        if t in fmp.FUT_SPOT or not fut_stale(t, row.get("ts"), now, hol):
+            continue
+        y = quote(t)
+        if not y or not y.get("pc") or y["ts"] <= (row.get("ts") or 0):
+            continue
+        if row.get("pc") and abs(y["pc"] / row["pc"] - 1) > 0.025:
+            print(f"yahoo {t}: prior settle {y['pc']} vs FMP {row['pc']}, not used"); continue
+        row.update(p=y["p"], pc=y["pc"], fmpTs=row.get("ts"), ts=y["ts"], src="Yahoo", bak=True)
+        row.pop("pcNote", None); row.pop("pNote", None)
+        n += 1
+    return n
 
 
 def from_fmp():
@@ -104,6 +166,10 @@ def main():
     if fmp.on():
         try:
             got, close_fmp = from_fmp()
+            hol = {h["d"]: h for h in (load_json(DATA / "market" / "holidays.json", {}) or {}).get("days", [])}
+            n = back_up(got, time.time(), hol)
+            if n:
+                print(f"FMP futures feed stalled: {n} contracts from Yahoo")
             print(f"FMP futures: {len(got)}/{len(FUTURES)}; not on FMP: {[f[0] for f in FUTURES if f[0] not in got]}")
         except Exception as e:  # noqa
             print("FMP futures fail", e)
@@ -122,16 +188,11 @@ def main():
         if t in got:
             out.append(got[t]); continue
         row = {"t": t, "name": name, "grp": grp, "src": "Yahoo"}
-        try:
-            fi = yf.Ticker(t).fast_info
-            row["p"] = round(float(fi.get("lastPrice")), 6)
-            row["pc"] = round(float(fi.get("previousClose")), 6)
-        except Exception as e:  # noqa
-            print("fast_info fail", t, e)
+        row.update(yahoo_quote(t) or {})
         try:
             sub = bars[t].dropna(subset=["Close"])
             if not sub.empty:
-                row["ts"] = int(sub.index[-1].timestamp())
+                row.setdefault("ts", int(sub.index[-1].timestamp()))
                 row["spark"] = [round(float(x), 6) for x in sub["Close"].tolist()[-96:]]
                 row.setdefault("p", round(float(sub["Close"].iloc[-1]), 6))
                 if close_ts:

@@ -125,13 +125,15 @@ const FMPX = {
   },
   // one shared load: callers that arrive while it is in flight wait for it (audit Dec 20, 2026: a second caller returned at
   // once with empty rows, so a flat weekend futures quote kept its 0.00% change)
-  loadFut() { if (!this._futP) this._futP = (async () => { const f = {}, rw = {}; try { const o = await getJSON('data/overnight.json'); (o.fut || []).forEach(r => { if (r.fmp) f[r.t] = r.fmp; rw[r.t] = r; }); } catch (e) { } this._fut = f; this._futRow = rw; })(); return this._futP; },
+  loadFut() { if (!this._futP || Date.now() - this._futAt > 3e5) this._futAt = Date.now(), this._futP = (async () => { const f = {}, rw = {}; try { const o = await getJSON('data/overnight.json'); (o.fut || []).forEach(r => { if (r.fmp) f[r.t] = r.fmp; rw[r.t] = r; }); } catch (e) { } this._fut = f; this._futRow = rw; })(); return this._futP; },
   /* Over a weekend FMP's quote for some futures has no volume and its previous close overwritten by the last price
      (ES 7,372 = 0.00% on Dec 19, 2026, after a +1.4% day). The robot rebuilds the prior settle from FMP's bars
      (data/overnight.json); every page then shows the same change: Markets tiles, Overnight, watchlists, charts. */
   _fixFlat(t, q) {
     const row = (this._futRow || {})[t];
     if (!row || !/=F$|\.NYB$/.test(t)) return q;
+    // FMP's feed stalled while the market trades: the robot's newer Yahoo quote, price and prior settle together
+    if (row.bak && isNum(row.p) && futStale(t, q.ts) && (row.ts || 0) > (q.ts || 0)) return { ...q, p: row.p, pc: row.pc, ts: row.ts, src: 'Yahoo, delayed (FMP futures feed stalled)' };
     if (!q.v && q.h === q.l && q.p === q.pc) {
       // a frozen quote (no volume, no range, price = previous close): the robot's newer bar price wins when it has one
       const newer = row.pNote && isNum(row.p) && (row.ts || 0) > (q.ts || 0);

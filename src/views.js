@@ -1508,7 +1508,7 @@ const put = (sel, h) => { const el = $(sel); if (el) el.innerHTML = h; return !!
 const ago = ts => { if (!ts) return ''; const m = Math.round((Date.now() / 1000 - ts) / 60); return m < 1 ? 'now' : m < 60 ? m + 'm ago' : m < 1440 ? Math.round(m / 60) + 'h ago' : Math.round(m / 1440) + 'd ago'; };
 async function vOvernight() {
   main().innerHTML = `<div class="row between"><h1>Overnight &amp; 24/7</h1><div class="row"><a class="btn sm" href="#/markets">← Markets</a><span class="tiny muted" id="ovAt"></span></div></div>
-  <div class="card"><div class="row between"><h2>Futures</h2><span class="tiny muted" id="ovFutSrc">${feed('FMP continuous contracts', 'Yahoo Finance')} · change vs prior settle</span></div><div id="ovImp" class="row" style="margin-bottom:10px"></div><div class="tiles" id="ovFut"><p class="muted small">Loading…</p></div></div>
+  <div class="card"><div class="row between"><h2>Futures</h2><span class="tiny muted" id="ovFutSrc">${feed('FMP continuous contracts', 'Yahoo Finance')} · change vs prior settle</span></div><div id="ovStall"></div><div id="ovImp" class="row" style="margin-bottom:10px"></div><div class="tiles" id="ovFut"><p class="muted small">Loading…</p></div></div>
   <div class="card"><div class="row between"><h2>International markets</h2><span class="tiny muted" id="ovIntSrc"></span></div><div id="ovInt"><p class="muted small">Loading…</p></div>
     <p class="tiny muted">Index level and day move from ${feed('FMP', 'Yahoo Finance')}. The Nikkei has a CME future that trades nearly around the clock (change vs prior settle). For the other markets no local index future trades during U.S. hours on our feeds, so the U.S.-listed country ETF is shown instead — its pre-market or after-hours move vs the close when the U.S. market is shut, or its day move during the session. The ETF tracks the market in dollars, so currency moves are included.</p></div>
   <div class="card"><div class="row between"><h2>Pre-market, after-hours &amp; overnight movers</h2><div class="seg" id="ovScope">${[['mine', 'My lists & models'], ['all', 'Everything tracked']].map(([k, l]) => `<button data-k="${k}" class="${LS.get('dmwp:ovscope', 'mine') === k ? 'on' : ''}">${l}</button>`).join('')}</div></div><div id="ovMov"></div></div>
@@ -1525,20 +1525,39 @@ async function vOvernight() {
     if (!o) { put('#ovFut', '<p class="muted small">The futures board fills in on the first run after futures open (Sunday 5pm Central).</p>'); return; }
     if (!$('#ovFut')) return;
     // live: overlay real-time FMP quotes on the robot's board (sparklines and implied opens keep the robot's bars)
-    let live = 0;
+    let by = null;
     if (FMPX.on()) {
       const syms = o.fut.filter(f => f.fmp).map(f => f.fmp);
       const rows = syms.length ? await FMPX.get('batch-quote', { symbols: syms.join(',') }, 15e3) : null;
-      const by = Object.fromEntries((rows || []).filter(r => r && r.symbol && isNum(r.price)).map(r => [r.symbol, r]));
-      o = { ...o, fut: o.fut.map(f => { const r = f.fmp && by[f.fmp]; if (!r || (!r.volume && r.dayHigh === r.dayLow && r.price === r.previousClose)) return f;   /* an expired continuous contract (no trades, flat) is not a live price */ live++; return { ...f, p: r.price, pc: r.previousClose ?? f.pc, ts: r.timestamp || f.ts, live: true }; }) };
+      by = Object.fromEntries((rows || []).filter(r => r && r.symbol && isNum(r.price)).map(r => [r.symbol, r]));
     }
-    FUTL = o.fut;
-    put('#ovFutSrc', live ? `FMP real-time · ${live} of ${o.fut.length} live, the rest every 15 min · change vs prior settle` : feed('FMP continuous contracts, refreshed every 15 min', 'Yahoo Finance, refreshed hourly in market hours') + ' · change vs prior settle');
-    put('#ovAt', 'Futures updated ' + fmtTZ(o.at, { weekday: 'short', hour: 'numeric', minute: '2-digit' }) + ' ' + tzAbbr());
+    const B = futBoard(o, by), when = ts => fmtTZ(ts * 1000, { weekday: 'short', hour: 'numeric', minute: '2-digit' }) + ' ' + tzAbbr();
+    o = { ...o, fut: B.fut }; FUTL = o.fut;
+    const old = o.fut.filter(f => f.stale && !f.stalled).length;
+    put('#ovFutSrc', (B.live ? `FMP real-time · ${B.live} of ${o.fut.length} live` : feed('FMP continuous contracts, saved by the robot', 'Yahoo Finance, saved by the robot')) + (B.bak ? ` · ${B.bak} from Yahoo, delayed` : '') + ' · change vs prior settle');
+    put('#ovAt', 'Robot file ' + when(Date.parse(o.at) / 1000));
+    put('#ovStall', B.stalled ? `<div class="notice warn"><b>FMP futures feed stalled${B.since ? ' since ' + when(B.since) : ''}</b> (${B.stalled} of ${o.fut.length} contracts). ${B.bak ? 'Tiles marked Yahoo use its delayed quote, saved by the robot. ' : ''}Gray tiles have no current price.${B.bak < B.stalled || o.fut.some(f => f.bak && f.stale) ? ' ↻ Fresh data asks the robot for newer Yahoo quotes.' : ''}</div>`
+      : old ? `<p class="tiny muted">Gray tiles: saved prices more than 45 minutes old. ↻ Fresh data asks the robot for new ones.</p>` : '');
     const F = Object.fromEntries(o.fut.map(f => [f.t, f]));
-    put('#ovFut', o.fut.map(f => { const ch = f.pc ? f.p / f.pc - 1 : null; const dec = f.p < 10 ? 4 : 2; return `<div class="tile" onclick="nav('#/chart/${encodeURIComponent(f.t)}')"><div class="row between"><b>${esc(f.t.replace('=F', ''))}</b><span class="tiny muted">${esc(f.grp)}</span></div><div class="tiny muted">${esc(f.name)}</div><div class="p">${fmt.p(f.p, dec)}</div>${rateFutKey(f.t) ? `<div>${futYieldHTML(futYield(f.t, f.p, f.pc, f.ts), true)}</div>` : ''}<div class="small"><span class="${cls(ch)}">${f.pc ? (f.p - f.pc > 0 ? '+' : '') + fmt.p(f.p - f.pc, dec) + ' (' + fmt.pct(ch) + ')' : '—'}</span></div><div>${sparkSVG(f.spark, 130, 26, ch)}</div><div class="tiny muted">${ago(f.ts)}</div></div>`; }).join(''));
-    const imp = []; for (const [fu, et] of IMPLIED) { const f = F[fu]; if (!f || !f.pStock) continue; const s = await prices(et); if (!s) continue; const ch = f.p / f.pStock - 1, last = s.c[s.c.length - 1]; imp.push(`<span class="chip on" style="cursor:default">${et} implied open <b class="num ${cls(ch)}" style="margin-left:4px">${fmt.p(last * (1 + ch))}</b> <span class="${cls(ch)}">${fmt.pct(ch)}</span></span>`); }
-    put('#ovImp', imp.join('') + (imp.length ? `<span class="tiny muted">≈ last close × futures move since the stock close${o.stockClose ? ' (' + fmtTZ(o.stockClose * 1000, { weekday: 'short', hour: 'numeric', minute: '2-digit' }) + ')' : ''}</span>` : ''));
+    put('#ovFut', o.fut.map(f => { const ch = f.pc ? f.p / f.pc - 1 : null; const dec = f.p < 10 ? 4 : 2; return `<div class="tile${f.stale ? ' stale' : ''}" onclick="nav('#/chart/${encodeURIComponent(f.t)}')"><div class="row between"><b>${esc(f.t.replace('=F', ''))}</b><span class="tiny muted">${esc(f.grp)}</span></div><div class="tiny muted">${esc(f.name)}</div><div class="p">${fmt.p(f.p, dec)}</div>${rateFutKey(f.t) ? `<div>${futYieldHTML(futYield(f.t, f.p, f.pc, f.ts), true)}</div>` : ''}<div class="small"><span class="${cls(ch)}">${f.pc ? (f.p - f.pc > 0 ? '+' : '') + fmt.p(f.p - f.pc, dec) + ' (' + fmt.pct(ch) + ')' : '—'}</span></div><div>${f.bak ? '' : sparkSVG(f.spark, 130, 26, ch)}</div><div class="tiny muted">${f.ts ? ago(f.ts) : 'no time given'}${f.bak ? ' · Yahoo, delayed' : ''}${f.stale ? ' · not current' : ''}</div></div>`; }).join(''));
+    // implied opens need a current future; when FMP's has stalled, the ETF's own extended-hours trade is the better read
+    const imp = [], chip = (lab, p, ch) => `<span class="chip on" style="cursor:default">${lab} <b class="num ${cls(ch)}" style="margin-left:4px">${fmt.p(p)}</b> <span class="${cls(ch)}">${fmt.pct(ch)}</span></span>`;
+    let nFut = 0, nEtf = 0, nYh = 0, gone = 0;
+    for (const [fu, et] of IMPLIED) {
+      const f = F[fu]; if (!f) continue;
+      if (f.stalled || f.stale) {
+        const q = await Q.get(et).catch(() => null), x = q && q.ext;
+        if (x && isNum(x.p) && isNum(q.p) && Date.now() / 1000 - x.ts < FUT_STALE) { nEtf++; imp.push(chip(`${et} ${extLabel(x.kind).toLowerCase()}`, x.p, x.p / q.p - 1)); continue; }
+        if (f.stale) { gone++; continue; }
+      }
+      if (!f.pStock) continue;
+      const s = await prices(et); if (!s) continue; const ch = f.p / f.pStock - 1, last = s.c[s.c.length - 1]; nFut++; if (f.bak) nYh++; imp.push(chip(`${et} implied open`, last * (1 + ch), ch));
+    }
+    const notes = [];
+    if (nFut) notes.push(`≈ last close × futures move since the stock close${o.stockClose ? ' (' + fmtTZ(o.stockClose * 1000, { weekday: 'short', hour: 'numeric', minute: '2-digit' }) + ')' : ''}${nYh ? ', from Yahoo\'s delayed futures' : ''}`);
+    if (nEtf) notes.push('Futures stalled, so this is the ETF\'s latest actual trade vs its close');
+    if (gone && !imp.length) notes.push('No implied opens: futures prices are not current');
+    put('#ovImp', imp.join('') + (notes.length ? `<span class="tiny muted">${notes.join(' · ')}</span>` : ''));
   };
   // index -> overnight read: CME Nikkei future where one trades in U.S. hours; otherwise the U.S.-listed country ETF
   // (its regular-session move, or its pre-market / after-hours move outside the session)
