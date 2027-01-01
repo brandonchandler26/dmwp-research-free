@@ -493,6 +493,7 @@ function parsePasted(txt) {
 function holdingsEditor(box, rows, onChange) {
   let mode = LS.get('dmwp:edmode', 'table');
   rows = rows.map(r => ({ ...r }));
+  const px0 = Object.fromEntries(rows.filter(r => r.proxy).map(r => [r.t, r.proxy]));   // a list pasted without the proxy column keeps the saved proxies
   const total = () => rows.reduce((a, r) => a + (+r.w || 0), 0);
   const sumHtml = () => { const s = total(), left = 100 - s; return `Total <b class="num ${Math.abs(left) < 0.005 ? 'up' : 'down'}">${s.toFixed(2)}%</b>${Math.abs(left) < 0.005 ? ' ✓' : ` · <span class="${left > 0 ? '' : 'down'}">${left > 0 ? 'remaining' : 'over by'} <b class="num">${Math.abs(left).toFixed(2)}%</b></span>`}`; };
   const emit = () => { const el = $('.edSum', box); if (el) el.innerHTML = sumHtml(); onChange && onChange(rows.filter(r => r.t)); };
@@ -524,7 +525,7 @@ function holdingsEditor(box, rows, onChange) {
       $('.edAdd', box).onclick = () => { rows.push({ t: '', w: '' }); draw(); $$('.edTk', box).slice(-1)[0].focus(); };
       $('.edNorm', box).onclick = () => { const s = total(); if (!s) return; rows.forEach(r => r.w = +((+r.w || 0) / s * 100).toFixed(2)); draw(); emit(); };
     } else {
-      $('.edPaste', box).oninput = e => { rows = parsePasted(e.target.value); emit(); };
+      $('.edPaste', box).oninput = e => { rows = parsePasted(e.target.value).map(r => !r.proxy && px0[r.t] ? { ...r, proxy: px0[r.t] } : r); emit(); };
     }
   };
   if (!rows.length) rows = [{ t: '', w: '' }];
@@ -572,7 +573,7 @@ async function vModels(arg) {
   if (!isComp(m)) $('#mEd').insertAdjacentHTML('beforebegin', `<div class="row" style="margin:-2px 0 8px"><button class="btn sm" id="mToComp" title="Build this model from other models (e.g. 80% Equity + 19.5% Fixed Income + 0.5% cash)">◧ Make this a composite of models</button></div>`);
   if ($('#mToComp')) $('#mToComp').onclick = () => { m.comp = []; vModels(m.id).then(() => { const d = $('details.card'); if (d) d.open = true; }); };
   if (isComp(m)) { const vc = $('#mVerOn'); if (vc) vc.closest('.card').style.display = 'none'; }
-  const ed = m.comp ? compositeEditor($('#mEd'), m) : holdingsEditor($('#mEd'), m.holdings, rows => { const unk = rows.filter(x => pending(x.t)).map(x => x.t); $('#mWarn').textContent = unk.length ? `New tickers ${unk.join(', ')} will be loaded when you save.` : ''; });
+  const ed = m.comp ? compositeEditor($('#mEd'), m) : holdingsEditor($('#mEd'), withProxies(m), rows => { const unk = rows.filter(x => pending(x.t)).map(x => x.t); $('#mWarn').textContent = unk.length ? `New tickers ${unk.join(', ')} will be loaded when you save.` : ''; });
   $('#mSave').onclick = () => {
     const before = JSON.parse(JSON.stringify({ ...m, log: undefined }));
     const nh = ed.get();
@@ -584,6 +585,7 @@ async function vModels(arg) {
     }
     if (nh.some(h => h.t.startsWith('@') && modelByRef(h.t) === m)) return toast("A model can't hold itself");
     const badRef = nh.find(h => h.t.startsWith('@') && !modelByRef(h.t)); if (badRef) return toast(`No model named ${badRef.t.slice(1)}`);
+    const px0 = proxiesOf([m]), cleared = ed.composite ? [] : nh.filter(h => px0[h.t] && !h.proxy).map(h => h.t);
     if (ed.composite) { /* holdings + dated versions come from the sleeves (syncComposites) */ }
     else if ($('#mVerOn').checked) {
       const d = $('#mVerDate').value; if (!d) return toast('Pick the effective date');
@@ -592,6 +594,7 @@ async function vModels(arg) {
     } else if (m.versions && m.versions.length) { const last = m.versions.slice().sort((a, b) => a.from < b.from ? 1 : -1)[0]; last.holdings = nh; }
     const bm = $('#mBench').value.trim(); m.name = $('#mName').value.trim() || 'Untitled'; m.benchmark = (bm.startsWith('@') ? bm : bm.toUpperCase()) || 'SPY'; if (ed.composite && m.benchmark !== before.benchmark) m.compBench = false; m.rebalance = $('#mReb').value; m.holdings = nh;
     m.initial = +$('#mInit').value || 10000; m.fee = +$('#mFee').value || 0; m.feeFreq = $('#mFeeF').value; m.feeAccrue = $('#mFeeAcc').checked;
+    cleared.forEach(t => setProxy(m, t, ''));   // emptied in the editor: remove it from earlier allocations too
     logModelChange(m, before, $('#mChgNote').value.trim(), !ed.composite && $('#mVerOn').checked ? $('#mVerDate').value : null);
     saveWS(); toast('Model saved'); vModels(m.id);
   };
@@ -618,9 +621,12 @@ function historyNotice(al, i0, models, onProxy) {
   models.forEach(m => { const s = m.holdings.reduce((a, h) => a + (+h.w || 0), 0); if (Math.abs(s - 100) > 0.01) html += `<div class="notice warn">${esc(m.name || 'Model')} weights add to ${s.toFixed(2)}%, not 100% — they're scaled to 100% for the analysis.</div>`; });
   if (al.spliced && al.spliced.length) html += `<div class="notice">Proxies in use: ${al.spliced.map(s => `<b>${esc(s.t)}</b> uses ${esc(s.proxy)} before ${esc(s.until)}`).join(' · ')}. Results before those dates are hypothetical.</div>`;
   if (al.limiter && i0 === 0) {
-    const t = al.limiter, has = models.some(m => m.holdings.some(h => h.t === t && h.proxy));
+    const t = al.limiter, has = proxiesOf(models)[t], held = models.some(m => tickersOf(m).includes(t));
     if (String(t).startsWith('@')) { const sub = modelByRef(t); html += `<div class="notice">History starts <b>${esc(al.dates[0])}</b>, where the back-test of <b>${esc(sub ? sub.name : t.slice(1))}</b> begins (its youngest holding's start date). Add proxies inside that model to reach further back.</div>`; return html; }
-    if (!has) html += `<div class="notice">History starts <b>${esc(al.dates[0])}</b>, when <b>${esc(t)}</b> began trading. To test further back, substitute a proxy for ${esc(t)} before that date: <input class="in pxIn" value="${esc(suggestProxy(t))}" style="width:80px;text-transform:uppercase;padding:3px 6px"> <button class="btn sm pri pxGo" data-t="${esc(t)}">Use proxy</button></div>`;
+    const at = `History starts <b>${esc(al.dates[0])}</b>`, pick = ` <input class="in pxIn" value="${esc(suggestProxy(t))}" style="width:80px;text-transform:uppercase;padding:3px 6px"> <button class="btn sm pri pxGo" data-t="${esc(t)}">Use proxy</button>`;
+    if (!held) html += `<div class="notice">${at}, when <b>${esc(t)}</b> in the benchmark began trading. Choose a benchmark with a longer record to reach further back.</div>`;
+    else if (!has) html += `<div class="notice">${at}, when <b>${esc(t)}</b> began trading. To test further back, substitute a proxy for ${esc(t)} before that date:${pick}</div>`;
+    else if (!(al.spliced || []).some(s => s.t === t)) html += `<div class="notice warn">${at}. <b>${esc(has)}</b> is set as the proxy for <b>${esc(t)}</b>, but it has no earlier prices. Try an older fund:${pick}</div>`;
   }
   return html;
 }
@@ -628,8 +634,10 @@ function wireProxy(out, models, redo) {
   const b = $('.pxGo', out); if (!b) return;
   b.onclick = async () => {
     const t = b.dataset.t, p = $('.pxIn', out).value.toUpperCase().trim(); if (!p) return;
-    models.forEach(m => m.holdings.forEach(h => { if (h.t === t) h.proxy = p; }));
-    saveWS(); if (pending(p)) await OD.ensure([p]); redo();
+    if (p === t) return toast('Pick a different fund as the proxy');
+    const saved = [...new Set(models.flatMap(m => setProxy(m, t, p)))];
+    saveWS(); toast(`${p} stands in for ${t}${saved.some(x => !models.includes(x)) ? ' · saved in ' + saved.map(x => x.name).join(', ') : ''}`);
+    if (pending(p)) await OD.ensure([p]); redo();
   };
 }
 function stressHtml(st, names) {
@@ -994,7 +1002,7 @@ async function vCompare() {
 async function vTest(id) {
   const m = WS.models.find(x => x.id === id); if (!m) return nav('#/models');
   const key = 'dmwp:prop:' + id;
-  let prop = LS.get(key, null) || { holdings: JSON.parse(JSON.stringify(m.holdings)), rebalance: m.rebalance || 'Q' };
+  let prop = LS.get(key, null) || { holdings: withProxies(m), rebalance: m.rebalance || 'Q' };
   const per = LS.get('dmwp:tper', '5Y');
   main().innerHTML = `<div class="row between"><div><a class="small muted" href="#/models/${id}">← ${esc(m.name)}</a><h1 style="margin:4px 0">Test changes</h1></div></div>
   <div class="grid g2">
@@ -1015,7 +1023,7 @@ async function vTest(id) {
     const out = $('#tOut'); prop.holdings = ed.get(); LS.set(key, prop);
     const P = { name: 'Proposed', holdings: prop.holdings, rebalance: prop.rebalance, fee: m.fee, feeFreq: m.feeFreq };
     const bench = $('#tBench').value.toUpperCase().trim() || 'SPY';
-    const need = [...m.holdings, ...P.holdings].flatMap(h => [h.t, h.proxy]).filter(Boolean).concat(parseBlend(bench).map(b => b.t)).filter(pending);
+    const need = [...withProxies(m), ...P.holdings].flatMap(h => [h.t, h.proxy]).filter(Boolean).concat(parseBlend(bench).map(b => b.t)).filter(pending);
     if (need.length) return loadPanel(out, [...new Set(need)], go);
     out.innerHTML = '<p class="muted">Calculating…</p>';
     const pr = perVal(LS.get('dmwp:tper', '5Y'));

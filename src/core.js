@@ -155,7 +155,7 @@ function compositeFlatten(parts, date = null, depth = 0, seen = new Set()) {
   for (const p of parts || []) {
     const pw = +p.w || 0; if (!pw) continue;
     const m = compPart(p.ref);
-    if (!m) { if (p.ref && !/^[a-z0-9]{7}$/.test(p.ref)) add(String(p.ref).toUpperCase(), pw); continue; }   // a plain ticker such as CASH or BIL
+    if (!m) { if (p.ref && !/^[a-z0-9]{7}$/.test(p.ref)) add(String(p.ref).toUpperCase(), pw, p.proxy); continue; }   // a plain ticker such as CASH or BIL
     if (seen.has(m.id) || depth > 4) continue;
     const hs = m.comp && m.comp.length ? compositeFlatten(m.comp, date, depth + 1, new Set([...seen, m.id])) : holdingsAt(m, date);
     const tot = hs.reduce((a, h) => a + (+h.w || 0), 0) || 1;
@@ -1134,7 +1134,27 @@ async function alignSeries(tickers, proxies = {}, opts = {}) {
   if (tickers.includes('CASH')) px.CASH = new Array(dates.length).fill(1);
   return { dates, px, missing, stale, lag, limiter: ts.length > 1 ? limiter : null, start, spliced, lowFreq, lowDays, firsts: Object.fromEntries(ts.map(t => [t, ser[t].d[0]])) };
 }
-const proxiesOf = models => { const p = {}; models.forEach(m => (m.holdings || []).forEach(h => { if (h.proxy) p[h.t] = h.proxy.toUpperCase(); })); return p; };
+/* Stand-ins by ticker. Dated allocations count too: a fund held only in an earlier allocation keeps the stand-in saved there, and
+   one re-entered without its stand-in keeps the earlier one. The newest entry wins; today's holdings win over all. */
+const proxiesOf = models => {
+  const p = {}, take = hs => (hs || []).forEach(h => { if (h.proxy) p[h.t] = h.proxy.toUpperCase(); });
+  models.forEach(m => (m.versions || []).slice().sort((a, b) => a.from < b.from ? -1 : 1).forEach(v => take(v.holdings)));
+  models.forEach(m => take(m.holdings));
+  return p;
+};
+const withProxies = m => { const p = proxiesOf([m]); return (m.holdings || []).map(h => p[h.t] ? { ...h, proxy: p[h.t] } : { ...h }); };
+/* Saves a stand-in where it lasts. A composite's holdings are rebuilt from its sleeves on every save, so there it goes into the
+   sleeve that holds the fund. proxy '' removes it. Returns the models written to. */
+function setProxy(m, t, proxy, seen = new Set()) {
+  if (!m || seen.has(m)) return []; seen.add(m);
+  const put = h => { if (proxy) h.proxy = proxy; else delete h.proxy; };
+  if (m.comp && m.comp.length) return [...new Set(m.comp.flatMap(c => {
+    const s = compPart(c.ref); if (s) return setProxy(s, t, proxy, seen);
+    if (String(c.ref).toUpperCase() !== t) return []; put(c); return [m];
+  }))];
+  const hit = [m.holdings, ...(m.versions || []).map(v => v.holdings)].flatMap(x => x || []).filter(h => h.t === t);
+  hit.forEach(put); return hit.length ? [m] : [];
+}
 const periodKey = (d, f) => f === 'M' ? d.slice(0, 7) : f === 'Q' ? d.slice(0, 4) + 'Q' + Math.ceil(+d.slice(5, 7) / 3) : f === 'A' ? d.slice(0, 4) : null;
 /* Daily backtest with drifting weights; rebalance to targets at the close of each period end.
    targets: {T: w}  or a schedule [{from:'YYYY-MM-DD', tg:{T: w}}, ...] (allocation changes take effect at the
@@ -1225,7 +1245,7 @@ function scheduleOf(m) {
    A comparison has to use one of them for every model. a 100/0 model on its recorded history (FVAL until Dec 22) against a
    new model with no history read as a 4.54-point gap between two models holding the same funds; like for like it is 0.08. */
 const BASIS_LABEL = { today: "Today's weights", dated: 'Past allocations' };
-const onBasis = (m, basis) => basis === 'today' && m.versions && m.versions.length ? { ...m, versions: [] } : m;
+const onBasis = (m, basis) => basis === 'today' && m.versions && m.versions.length ? { ...m, holdings: withProxies(m), versions: [] } : m;
 /* recorded allocation changes that take effect after the window's first date, plus what was held at that date */
 function datedChanges(m, d0) {
   const V = (m.versions || []).slice().sort((a, b) => a.from < b.from ? -1 : 1), ch = V.slice(1).filter(v => v.from > d0);

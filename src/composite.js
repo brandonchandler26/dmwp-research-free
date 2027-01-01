@@ -40,7 +40,7 @@ function compositeEditor(box, m) {
     $('#cpDetach', box).onclick = async () => { if (!(await sure(`Make "${m.name}" a regular model with today's look-through weights? It will stop following its sleeves.`))) return; m.holdings = compositeFlatten(parts); delete m.comp; delete m.compBench; saveWS(); vModels(m.id); };
   };
   draw();
-  return { composite: true, get: () => compositeFlatten(parts.filter(p => p.ref && +p.w > 0)), parts: () => parts.filter(p => p.ref && +p.w > 0).map(p => ({ ref: p.ref, w: +p.w })), auto: () => auto };
+  return { composite: true, get: () => compositeFlatten(parts.filter(p => p.ref && +p.w > 0)), parts: () => parts.filter(p => p.ref && +p.w > 0).map(p => ({ ref: p.ref, w: +p.w, ...(p.proxy ? { proxy: p.proxy } : {}) })), auto: () => auto };
 }
 
 /* builder page: #/models/composite
