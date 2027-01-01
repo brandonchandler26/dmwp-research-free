@@ -61,7 +61,7 @@ def check_series(s, ticker=None):
     if any(b <= a for a, b in zip(s["d"], s["d"][1:])):
         return ["dates out of order / duplicated"]
     t = ticker or s.get("t") or ""
-    signed = t.startswith("^") or "=F" in t
+    signed = t.startswith("^") or "=F" in t or t == "CLUSD"     # CLUSD = CL=F at FMP: WTI settled at -37.63 on 2020-04-20
     bad = [i for i, c in enumerate(s["c"]) if c is None or not math.isfinite(c) or (c <= 0 and not signed)]
     if bad:
         return [f"{len(bad)} invalid closes"]
@@ -133,7 +133,7 @@ def universe(skip=()):
             tickers.append(st.get("t"))
     out, seen = [], set()
     for t in tickers:
-        if not t:
+        if not t or t.strip()[:1] in ("@", "#"):     # saved models and custom assets have no market price to download
             continue
         t = t.strip().upper()
         if t and t not in seen and t != "CASH":
@@ -146,7 +146,7 @@ def parse_blend(s):
     out = []
     for part in (s or "").replace("\n", ",").split(","):
         bits = part.strip().split()
-        if bits:
+        if bits and bits[0][0] not in "@#":      # "@Equity benchmark 80" is one of the saved models, "#CODE" a custom asset
             out.append(bits[0].upper())
     return out
 

@@ -131,6 +131,7 @@
   "_factors_note": "Factor ETFs for the Compare models factor regression (value/growth, momentum, quality, low volatility, small value/growth).",
   "lowcost": [
     "IVV",
+    "SPYM",
     "SCHX",
     "ITOT",
     "SCHB",

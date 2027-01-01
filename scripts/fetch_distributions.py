@@ -112,7 +112,7 @@ def price_gaps(t, days=500):
     $16.081677 on Dec 15 2026 ($5.981802 income + $10.099875 short-term gain, iShares), FMP listed only the $5.98 and
     no capital-gain feed had a single row, so the fund page said "no capital-gain distributions on record". On a day the
     adjustment factor f = ac/c steps up, the payout is close_before x (1 - f_before / f_after).
-    -> [(ex, gap $/share, close before)]"""
+    -> [(ex, gap $/share, close before, $/share the dividend list has)]"""
     p = load_json(DATA / "prices" / f"{safe_name(t)}.json", None)
     a = load_json(DATA / "actions" / f"{safe_name(t)}.json", None) or {}
     if not p or not p.get("d") or len(p["d"]) < 3:
@@ -132,8 +132,13 @@ def price_gaps(t, days=500):
         rec = sum(v for x, v in divs if abs((day(x) - day(d[i])).days) <= 4)
         gap = y - rec
         if gap > max(0.01 * c[i - 1], 0.05):     # the size common.repair_adjusted vets (min_y); smaller steps aren't checked
-            out.append((d[i], round(gap, 6), c[i - 1]))
+            out.append((d[i], round(gap, 6), c[i - 1], round(rec, 6)))
     return out
+
+
+def has_prices(t):
+    p = load_json(DATA / "prices" / f"{safe_name(t)}.json", None)
+    return bool(p and p.get("d") and len(p["d"]) >= 3)
 
 
 def issuer_dists(t):
@@ -154,11 +159,46 @@ def issuer_dists(t):
         return []
 
 
+def yahoo_totals(t):
+    """[(ex, total $/share)]. Yahoo stopped listing capital gains separately (checked Dec 31, 2026: none for any of six
+    funds) but its payout list carries the full amount: EWY 2026-12-15 = 16.082, the $5.98 income plus the $10.10 gain."""
+    try:
+        import yfinance as yf
+        s = yf.Ticker(t).dividends
+        return [(i.strftime("%Y-%m-%d"), float(v)) for i, v in s.items() if v and float(v) > 0]
+    except Exception as e:  # noqa
+        print(f"  {t}: Yahoo payouts failed: {e}")
+        return []
+
+
+def confirm_gaps(rows, gaps, totals):
+    """An estimate counts as confirmed when Yahoo's payout that day is more than the gap and within 1% (or a cent) of what
+    the price shows was paid in total. gaps rows: (ex, gap, close before, recorded that day)."""
+    day = lambda s: dt.date.fromisoformat(s[:10])
+    for g in gaps:
+        r = rows.get(g[0])
+        if not r or not str(r[6]).startswith("estimated"):
+            continue
+        tot = sum(v for x, v in totals if abs((day(x) - day(g[0])).days) <= 4)
+        rec = g[3] if len(g) > 3 else 0.0
+        if tot and abs(tot - rec - g[1]) <= max(0.01, 0.01 * (rec + g[1])):
+            r[1], r[5], r[6] = round(tot - rec, 6), round((tot - rec) / g[2] * 100, 4), "Yahoo total payout less the income on file"
+    return rows
+
+
+def drop_settled(rows, gaps):
+    """Remove estimates the dividend list has since caught up with: the gap they stood for is gone, and keeping them
+    counted the same payout twice or split it at random (Dec 2026: REREX, MVCHX, PXF and three more)."""
+    day = lambda s: dt.date.fromisoformat(s[:10])
+    return {k: r for k, r in rows.items() if not str(r[6]).startswith("estimated")
+            or any(abs((day(k) - day(g[0])).days) <= 4 for g in gaps)}
+
+
 def add_gaps(t, rows, gaps, issuer):
     """Fill each price gap from the fund company's table when it lists that ex-date (±4 days), else record the gap as
     an estimate, plainly labelled. Never overwrites a row already on file for that date."""
     day = lambda s: dt.date.fromisoformat(s[:10])
-    for ex, gap, before in gaps:
+    for ex, gap, before, *_ in gaps:
         near = [k for k in rows if abs((day(k) - day(ex)).days) <= 4]
         if near and not all(str(rows[k][6]).startswith("estimated") for k in near):
             continue
@@ -217,9 +257,14 @@ def main():
             r[1], r[2], r[3], r[4], r[5], r[6] = tot or (st + lt), st, lt, pay, pct, "iShares"
             rows[ex] = r
         gaps = price_gaps(t)
+        since = (today - dt.timedelta(days=490)).isoformat()      # price_gaps looks back 500 days; older rows are left alone
+        if has_prices(t):
+            rows = {**{k: r for k, r in rows.items() if k < since}, **drop_settled({k: r for k, r in rows.items() if k >= since}, gaps)}
         if gaps and any(not any(abs((dt.date.fromisoformat(k) - dt.date.fromisoformat(g[0])).days) <= 4
                                 and not str(rows[k][6]).startswith("estimated") for k in rows) for g in gaps):
             rows = add_gaps(t, rows, gaps, issuer_dists(t))
+            if any(str(r[6]).startswith("estimated") for r in rows.values()):
+                rows = confirm_gaps(rows, gaps, yahoo_totals(t))
         n_est += sum(1 for r in rows.values() if str(r[6]).startswith("estimated"))
         cg = sorted(rows.values(), key=lambda r: r[0])
         n_cg += bool(cg)
@@ -227,8 +272,9 @@ def main():
             n_new += cg != old.get("cg")
             # a file is written even with no gains, so the 5-day skip also covers funds that never pay one
             save_json(path, {"t": t, "cg": cg, "at": (dt.datetime.utcnow().isoformat(timespec="seconds") + "Z") if fetched else old.get("at")})
-    # Dec 2026 audit: Yahoo and the iShares table had returned nothing for months with no warning
-    update_status("distributions", {"ok": not (season and n_yahoo == 0 and not ish), "funds": len(funds), "yahooRows": n_yahoo,
+    # Neither feed lists capital gains separately any more (Yahoo dropped them; iShares' table is no longer in its page), so
+    # gains come from the price check, confirmed by the fund's page or Yahoo's total. What is left is labelled an estimate.
+    update_status("distributions", {"ok": True, "funds": len(funds), "yahooRows": n_yahoo,
                                     "yahooFailed": yahoo_fail, "isharesRows": sum(len(v) for v in ish.values()), "estimated": n_est})
     print(f"distributions: {len(funds)} funds checked, {n_cg} with capital gains on file, {n_new} files changed")
 

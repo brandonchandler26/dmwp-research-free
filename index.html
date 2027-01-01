@@ -7362,7 +7362,7 @@ async function vTopStocks(id) {
    returns, then runs cheapMix (core.js) over a candidate set: the model's own funds + a low-cost lineup + any tickers
    typed in. Three answers side by side (closest match / balanced / lowest cost), each with cost, overlap, similarity,
    tracking error and back-tested results vs the current model. */
-const CHEAP_LINEUP = ['VOO', 'IVV', 'SPLG', 'SCHX', 'VTI', 'ITOT', 'SCHB', 'VV', 'MGC', 'VUG', 'IWF', 'SPYG', 'IUSG', 'MGK', 'QQQM', 'VONG', 'SCHG', 'ILCG', 'VTV', 'IWD', 'SPYV', 'IUSV', 'MGV', 'VONV', 'SCHV', 'VO', 'IJH', 'SCHM', 'SPMD', 'VOT', 'VOE', 'IWP', 'IWS', 'IMCG', 'IWR', 'VB', 'IJR', 'SCHA', 'SPSM', 'VBR', 'VBK', 'AVUV', 'IJS', 'IJT', 'IWM', 'VEA', 'IEFA', 'SCHF', 'SPDW', 'VXUS', 'IXUS', 'VEU', 'AVDV', 'EFV', 'VWO', 'IEMG', 'SCHE', 'SPEM', 'XLK', 'XLF', 'XLV', 'XLE', 'XLI', 'XLY', 'XLP', 'XLU', 'XLB', 'XLRE', 'XLC', 'VGT', 'FTEC', 'SOXX', 'SMH', 'MTUM', 'QUAL', 'USMV', 'VLUE', 'VIG', 'DGRO', 'SCHD', 'AGG', 'BND', 'SCHZ', 'BIV', 'VGIT', 'VGSH', 'SGOV', 'BIL'];
+const CHEAP_LINEUP = ['VOO', 'IVV', 'SPYM', 'SCHX', 'VTI', 'ITOT', 'SCHB', 'VV', 'MGC', 'VUG', 'IWF', 'SPYG', 'IUSG', 'MGK', 'QQQM', 'VONG', 'SCHG', 'ILCG', 'VTV', 'IWD', 'SPYV', 'IUSV', 'MGV', 'VONV', 'SCHV', 'VO', 'IJH', 'SCHM', 'SPMD', 'VOT', 'VOE', 'IWP', 'IWS', 'IMCG', 'IWR', 'VB', 'IJR', 'SCHA', 'SPSM', 'VBR', 'VBK', 'AVUV', 'IJS', 'IJT', 'IWM', 'VEA', 'IEFA', 'SCHF', 'SPDW', 'VXUS', 'IXUS', 'VEU', 'AVDV', 'EFV', 'VWO', 'IEMG', 'SCHE', 'SPEM', 'XLK', 'XLF', 'XLV', 'XLE', 'XLI', 'XLY', 'XLP', 'XLU', 'XLB', 'XLRE', 'XLC', 'VGT', 'FTEC', 'SOXX', 'SMH', 'MTUM', 'QUAL', 'USMV', 'VLUE', 'VIG', 'DGRO', 'SCHD', 'AGG', 'BND', 'SCHZ', 'BIV', 'VGIT', 'VGSH', 'SGOV', 'BIL'];
 const CHEAP_PRESETS = [['Closest match', 0.03, 0.6], ['Balanced', 0.12, 1], ['Lowest cost', 0.5, 1.4]];   // [label, λ on expense ratio, overlap multiplier]
 async function vCheaper(id) {
   const m = WS.models.find(x => x.id === id); if (!m) return nav('#/models');
@@ -10086,7 +10086,7 @@ const FS_RENDER = {
     const ys = Object.keys(byY).sort().reverse().slice(0, 10);
     el.innerHTML = `<div class="grid g2"><div><h3 style="margin:0 0 6px">Last ${esc(lab.toLowerCase())}</h3>${incBox}</div><div><h3 style="margin:0 0 6px">Last capital gain</h3>${cgBox}</div></div>
       ${ys.length ? `<h3 style="margin:12px 0 6px">Capital gains by year</h3>${tbl(['*Year', 'Per share', '% of NAV', 'Short-term', 'Long-term'], ys.map(y => { const o = byY[y]; return tr([y, '$' + o.amt.toFixed(4), (o.pct * 100).toFixed(2) + '%', o.known ? '$' + o.st.toFixed(4) + ` <span class="tiny muted">${o.amt ? (o.st / o.amt * 100).toFixed(0) + '%' : ''}</span>` : '—', o.known ? '$' + o.lt.toFixed(4) + ` <span class="tiny muted">${o.amt ? (o.lt / o.amt * 100).toFixed(0) + '%' : ''}</span>` : '—']); }))}` : ''}
-      <p class="tiny muted" style="margin-top:6px">% of NAV = amount ÷ the closing price the trading day before the ex-date. Income from ${feed("FMP's", "Yahoo Finance's")} dividend history${D.cgOn ? '; capital gains from Yahoo Finance or the fund company’s own page (iShares), with the short/long-term split from the fund company or your entry; a payout the price history shows but no feed lists is shown as an estimate and marked' : ''}. ${esc(lab)} = ${lab === 'Dividend' ? 'income from stock holdings' : 'income from bond / cash holdings'}.</p>`;
+      <p class="tiny muted" style="margin-top:6px">% of NAV = amount ÷ the closing price the trading day before the ex-date. Data feeds no longer list capital gains separately, so a large year-end payout shown as income may include one: check the fund company's notice before using it for taxes. Income from ${feed("FMP's", "Yahoo Finance's")} dividend history${D.cgOn ? '; capital gains from Yahoo Finance or the fund company’s own page (iShares), with the short/long-term split from the fund company or your entry; a payout the price history shows but no feed lists is shown as an estimate and marked' : ''}. ${esc(lab)} = ${lab === 'Dividend' ? 'income from stock holdings' : 'income from bond / cash holdings'}.</p>`;
     el.querySelectorAll('[data-cgsplit]').forEach(b => b.onclick = async () => {
       const ex = b.dataset.cgsplit, row = D.cg.find(x => x.ex === ex), tot = +row.amt;
       const st = await ask(`Short-term capital gain per share for the ${ex} distribution (total $${tot.toFixed(4)})`, '0'); if (st === null || st === undefined || st === '') return;
@@ -14305,7 +14305,7 @@ function setupSearch() {
    A home-screen (Add to Home Screen) copy of the site keeps its own cached page and has no pull-to-refresh, so after a
    deploy it can keep showing the old version. build.py stamps BUILD into the page and writes version.json; when they
    differ the bar offers a reload with ?v=<build>, which forces a fresh copy of the page. */
-const BUILD = "2789c782b4";
+const BUILD = "d549ce0c2a";
 const UPD = {
   shown: false, last: 0, latest: null,
   async check(force) {

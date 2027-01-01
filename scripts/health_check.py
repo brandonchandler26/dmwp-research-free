@@ -11,7 +11,7 @@ import urllib.request
 from zoneinfo import ZoneInfo
 
 import vault
-from common import DATA, load_json, save_json, safe_name, check_series, now_iso, is_free
+from common import DATA, load_json, save_json, safe_name, check_series, now_iso, is_free, parse_blend
 
 ET = ZoneInfo("America/New_York")
 # NYSE full-day closures (update each December)
@@ -22,6 +22,7 @@ HOLIDAYS = {"2026-01-01", "2026-01-19", "2026-02-16", "2026-04-03", "2026-05-25"
 # Hyperliquid are checked only then, and against a longer limit.
 FREE = is_free()
 FAST_H = 3.0 if FREE else 1.0
+SLOW_H = 3.0 if FREE else 4.0      # round-the-clock feeds: re-run after FAST_H, alert after SLOW_H (GitHub starts timed runs late)
 REPO = os.environ.get("GITHUB_REPOSITORY")
 TOKEN = os.environ.get("GITHUB_TOKEN")
 
@@ -46,6 +47,17 @@ def gh(method, path, body=None):
         return json.loads(txt) if txt else None
 
 
+def held_tickers():
+    """Everything in a saved model (past allocations and stand-ins too), its benchmark, a watchlist or the tracked funds."""
+    w = load_json(DATA.parent / "config" / "workspace.json", {}) or {}
+    out = [t for x in w.get("watchlists", []) for t in x.get("tickers", [])] + list(w.get("holdingsTrack", []))
+    for m in w.get("models", []):
+        out += parse_blend(m.get("benchmark", ""))
+        for hs in [m.get("holdings", [])] + [v.get("holdings", []) for v in m.get("versions") or []]:
+            out += [x for r in hs for x in (r.get("t"), r.get("proxy"))]
+    return {str(t).strip().upper() for t in out if t}
+
+
 def futures_open(now):
     d, hm = now.isoweekday(), now.hour * 100 + now.minute
     return (d == 7 and hm >= 1830) or (1 <= d <= 4 and not (1700 <= hm < 1830)) or (d == 5 and hm < 1645)
@@ -68,9 +80,11 @@ def main():
         while expect.weekday() >= 5 or expect.isoformat() in HOLIDAYS:
             expect -= dt.timedelta(days=1)
         if mkt_last < expect.isoformat():
-            problems.append(f"Daily prices are behind (last bar {mkt_last}, expected {expect})")
+            # GitHub often starts the evening run hours late: re-run at once, but alert only once the evening has passed
+            if not (expect == now.date() and now.hour < 22):
+                problems.append(f"Daily prices are behind (last bar {mkt_last}, expected {expect})")
             rerun.add("daily.yml")
-        stale, invalid = [], []
+        stale, invalid, ended, held = [], [], [], held_tickers()
         for t in uni.get("tickers", []):
             s = load_json(DATA / "prices" / f"{safe_name(t)}.json", None)
             if s is None or check_series(s, t):
@@ -78,7 +92,10 @@ def main():
                 continue
             # mutual-fund NAVs can post a day late; anything two+ trading days behind the market is stale
             if s["d"][-1] < mkt_last and _tdays(s["d"][-1], mkt_last) >= 2 and not t.startswith("^"):
-                stale.append(t)
+                # closed, merged or renamed: nothing to download any more. Only worth an alert if it is still in use
+                (ended if _tdays(s["d"][-1], mkt_last) > 40 and t not in held else stale).append(t)
+        if ended:
+            print("no longer trading, not in any model or watchlist:", ", ".join(ended))
         if invalid:
             problems.append(f"Unreadable price files: {', '.join(invalid[:8])}")
             rerun.add("daily.yml")
@@ -101,12 +118,14 @@ def main():
     trading = now.isoweekday() <= 5 and 12 <= now.hour < 16 and now.date().isoformat() not in HOLIDAYS
     if futures_open(now) and (trading or not FREE):
         o = load_json(DATA / "overnight.json", {}) or {}
+        if age_h(o.get("at")) > SLOW_H:
+            problems.append(f"Futures board is more than {SLOW_H:g} hours old")
         if age_h(o.get("at")) > FAST_H:
-            problems.append(f"Futures board is more than {_hrs()} old")
             rerun.add("intraday.yml")
     hyp = load_json(DATA / "hyperliquid.json", {}) or {}
+    if age_h(hyp.get("at")) > SLOW_H and (trading or not FREE):
+        problems.append(f"Hyperliquid snapshot is more than {SLOW_H:g} hours old")
     if age_h(hyp.get("at")) > FAST_H and (trading or not FREE):
-        problems.append(f"Hyperliquid snapshot is more than {_hrs()} old")
         rerun.add("intraday.yml")
     if now.isoweekday() <= 5 and 10 <= now.hour < 16:
         q = load_json(DATA / "quotes.json", {}) or {}
@@ -136,10 +155,9 @@ def main():
         except Exception:  # noqa
             problems.append("config/workspace.json is unreadable — restore from its GitHub history or the app's version list")
 
-    ds = load_json(DATA / "status" / "distributions.json", None)
-    if ds and ds.get("ok") is False and not FREE:      # nothing a free-edition user can act on
-        problems.append(f"Capital-gain feeds returned nothing in distribution season (Yahoo {ds.get('yahooRows', 0)} rows, "
-                        f"iShares table {ds.get('isharesRows', 0)}); {ds.get('estimated', 0)} payouts shown as estimates from prices")
+    # 6. the nightly copy to the owner's private archive (history.yml) does nothing without its token, and used to say nothing
+    if not FREE and os.environ.get("HISTORY_ON") == "false":
+        problems.append("The private archive copy is off: add the HISTORY_TOKEN secret (Settings > Secrets and variables > Actions)")
 
     ok = not problems
     prev = load_json(DATA / "status" / "health.json", {}) or {}
